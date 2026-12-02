@@ -551,26 +551,34 @@ void QuarkApi::fetchRecycleList(int page, int size,
 }
 
 // recover/remove 同构：select_mode=1 按列表；实测端点存在（假 id 返回参数错误而非 404）
-void QuarkApi::recycleRecover(const QStringList &recordIds, Callback cb)
+void QuarkApi::recycleOpBody(const QString &op, const QJsonObject &body, Callback cb)
 {
-    QJsonArray arr;
-    for (const QString &r : recordIds) arr.append(r);
-    send(DriveHost, u"/1/clouddrive/file/recycle/recover"_s, {},
-         QJsonObject{{u"select_mode"_s, 1},
-                     {u"filelist"_s, arr},
-                     {u"exclude_fids"_s, QJsonArray()}},
+    send(DriveHost, u"/1/clouddrive/file/recycle/"_s + op, {}, body, std::move(cb));
+}
+
+void QuarkApi::recycleOpRaw(const QString &op, int selectMode, const QStringList &filelist,
+                            const QStringList &exclude, Callback cb)
+{
+    QJsonArray fl, ex;
+    for (const QString &s : filelist) fl.append(s);
+    for (const QString &s : exclude) ex.append(s);
+    send(DriveHost, u"/1/clouddrive/file/recycle/"_s + op, {},
+         QJsonObject{{u"select_mode"_s, selectMode},
+                     {u"filelist"_s, fl},
+                     {u"exclude_fids"_s, ex}},
          std::move(cb));
 }
 
-void QuarkApi::recycleRemove(const QStringList &recordIds, Callback cb)
+// 生产参数（--recycle-probe 实测）：select_mode=0 按列表、filelist 装 fid；
+// mode=1 是全选（曾误用致单删变全删）。exclude 传其余 fid 双保险
+void QuarkApi::recycleRecover(const QStringList &fids, const QStringList &excludeFids, Callback cb)
 {
-    QJsonArray arr;
-    for (const QString &r : recordIds) arr.append(r);
-    send(DriveHost, u"/1/clouddrive/file/recycle/remove"_s, {},
-         QJsonObject{{u"select_mode"_s, 1},
-                     {u"filelist"_s, arr},
-                     {u"exclude_fids"_s, QJsonArray()}},
-         std::move(cb));
+    recycleOpRaw(u"recover"_s, 0, fids, excludeFids, std::move(cb));
+}
+
+void QuarkApi::recycleRemove(const QStringList &fids, const QStringList &excludeFids, Callback cb)
+{
+    recycleOpRaw(u"remove"_s, 0, fids, excludeFids, std::move(cb));
 }
 
 void QuarkApi::fetchPlayInfo(const QString &fid,

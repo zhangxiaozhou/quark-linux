@@ -432,53 +432,71 @@ void MainWindow::setupRecyclePage()
     m_stack->addWidget(page);
 
     // 选中行 → record_id 列表（存 QTreeWidgetItem::data(0, Qt::UserRole)）
-    auto selectedRecords = [this]() {
+    // 操作一律用 fid（实测 filelist 装 fid；record_id 仅展示/选中映射）
+    auto selectedFids = [this]() {
         QStringList ids;
         for (QTreeWidgetItem *it : m_recycleView->selectedItems())
-            ids << it->data(0, Qt::UserRole).toString();
+            ids << it->data(0, Qt::UserRole + 1).toString();
         return ids;
     };
+    // 双保险：exclude = 列表里除选中外的全部 fid
+    auto excludeOf = [this](const QStringList &ids) {
+        QStringList ex;
+        for (int i = 0; i < m_recycleView->topLevelItemCount(); ++i) {
+            const QString fid = m_recycleView->topLevelItem(i)->data(0, Qt::UserRole + 1).toString();
+            if (!ids.contains(fid)) ex << fid;
+        }
+        return ex;
+    };
     // 恢复/删除共用逻辑：按钮与右键菜单走同一条路；未选中时给提示而非静默返回
-    auto recoverIds = [this](const QStringList &ids) {
+    auto recoverIds = [this, excludeOf](const QStringList &ids) {
         if (ids.isEmpty()) {
             statusBar()->showMessage(u"请先选中要恢复的条目"_s, 3000);
             return;
         }
-        m_api->recycleRecover(ids, [this](const ApiResult &r) {
+        // 语义实测完成前禁用（select_mode 曾致误删全部）
+        QMessageBox::information(this, u"恢复"_s,
+            u"回收站恢复/删除参数语义实测中，暂不可用。请稍后更新版本。"_s);
+        return;
+        m_api->recycleRecover(ids, excludeOf(ids), [this](const ApiResult &r) {
             if (!r.ok) { QMessageBox::warning(this, u"恢复失败"_s, r.error); return; }
             waitTaskThenRefresh(r.data.value(u"task_id"_s).toString(), u"恢复"_s);
             refreshRecycle();
         });
     };
-    auto removeIds = [this](const QStringList &ids) {
+    auto removeIds = [this, excludeOf](const QStringList &ids) {
         if (ids.isEmpty()) {
             statusBar()->showMessage(u"请先选中要删除的条目"_s, 3000);
             return;
         }
+        // 语义实测完成前禁用（select_mode 曾致误删全部）
+        QMessageBox::information(this, u"彻底删除"_s,
+            u"回收站恢复/删除参数语义实测中，暂不可用。请稍后更新版本。"_s);
+        return;
         if (QMessageBox::question(this, u"彻底删除"_s,
                                   u"彻底删除 %1 项？此操作不可恢复！"_s.arg(ids.size()))
             != QMessageBox::Yes)
             return;
-        m_api->recycleRemove(ids, [this](const ApiResult &r) {
+        m_api->recycleRemove(ids, excludeOf(ids), [this](const ApiResult &r) {
             if (!r.ok) { QMessageBox::warning(this, u"删除失败"_s, r.error); return; }
             refreshRecycle();
         });
     };
     connect(refreshBtn, &QPushButton::clicked, this, &MainWindow::refreshRecycle);
     connect(restoreBtn, &QPushButton::clicked, this,
-            [this, selectedRecords, recoverIds]() { recoverIds(selectedRecords()); });
+            [this, selectedFids, recoverIds]() { recoverIds(selectedFids()); });
     connect(removeBtn, &QPushButton::clicked, this,
-            [this, selectedRecords, removeIds]() { removeIds(selectedRecords()); });
+            [this, selectedFids, removeIds]() { removeIds(selectedFids()); });
     // 右键菜单：恢复 / 彻底删除（右键未选中的行时先选中它）
     connect(m_recycleView, &QTreeWidget::customContextMenuRequested, this,
-            [this, selectedRecords, recoverIds, removeIds](const QPoint &pos) {
+            [this, selectedFids, recoverIds, removeIds](const QPoint &pos) {
         QTreeWidgetItem *it = m_recycleView->itemAt(pos);
         if (!it) return;
         if (!it->isSelected()) {
             m_recycleView->clearSelection();
             it->setSelected(true);
         }
-        const QStringList ids = selectedRecords();
+        const QStringList ids = selectedFids();
         QMenu menu(this);
         connect(menu.addAction(u"恢复"_s), &QAction::triggered, this,
                 [recoverIds, ids]() { recoverIds(ids); });
@@ -488,14 +506,18 @@ void MainWindow::setupRecyclePage()
     });
     connect(cleanBtn, &QPushButton::clicked, this, [this]() {
         if (m_recycleView->topLevelItemCount() == 0) return;
+        // 语义实测完成前禁用（select_mode 曾致误删全部）
+        QMessageBox::information(this, u"清空回收站"_s,
+            u"回收站恢复/删除参数语义实测中，暂不可用。请稍后更新版本。"_s);
+        return;
         if (QMessageBox::question(this, u"清空回收站"_s,
                                   u"清空回收站将彻底删除全部文件，不可恢复。确定？"_s)
             != QMessageBox::Yes)
             return;
         QStringList ids;
         for (int i = 0; i < m_recycleView->topLevelItemCount(); ++i)
-            ids << m_recycleView->topLevelItem(i)->data(0, Qt::UserRole).toString();
-        m_api->recycleRemove(ids, [this](const ApiResult &r) {
+            ids << m_recycleView->topLevelItem(i)->data(0, Qt::UserRole + 1).toString();
+        m_api->recycleRemove(ids, {}, [this](const ApiResult &r) {
             if (!r.ok) { QMessageBox::warning(this, u"清空失败"_s, r.error); return; }
             refreshRecycle();
         });
@@ -534,6 +556,7 @@ void MainWindow::refreshRecycle()
             const qint64 days = at > 0 ? 10 - (now - at) / 86400000 : -1;
             it->setText(3, days >= 0 ? u"%1 天"_s.arg(days) : u"—"_s);
             it->setData(0, Qt::UserRole, f.value(u"record_id"_s).toString());
+            it->setData(0, Qt::UserRole + 1, f.value(u"fid"_s).toString());   // 操作用 fid
         }
         m_recycleInfo->setText(u"共 %1 项 · 普通文件保留 10 天"_s.arg(list.size()));
     });

@@ -95,9 +95,17 @@ public:
     void fetchRecycleList(int page, int size,
                           std::function<void(bool ok, const QJsonArray &list,
                                              qint64 total, const QString &err)> cb);
-    // 恢复到原位置 / 彻底删除（均按 record_id，异步任务）
-    void recycleRecover(const QStringList &recordIds, Callback cb);
-    void recycleRemove(const QStringList &recordIds, Callback cb);
+    // 恢复到原位置 / 彻底删除（异步任务）。
+    // ⚠ 实测语义：select_mode=0 按列表、1=全选；**filelist 装 fid 不是 record_id**
+    // （record_id 只用于列表展示/选中映射）。曾误用 mode=1 导致单删变全删！
+    // excludeFids 传其余条目 fid 做双保险（按列表语义下与选中无交集，无副作用）
+    void recycleRecover(const QStringList &fids, const QStringList &excludeFids, Callback cb);
+    void recycleRemove(const QStringList &fids, const QStringList &excludeFids, Callback cb);
+    // 诊断用：自定义 select_mode 的回收站操作（--recycle-probe 语义实测）
+    void recycleOpRaw(const QString &op, int selectMode, const QStringList &filelist,
+                      const QStringList &exclude, Callback cb);
+    // 诊断用：完全自定义 body（字段名实测）
+    void recycleOpBody(const QString &op, const QJsonObject &body, Callback cb);
     void fetchPlayInfo(const QString &fid,
                        std::function<void(bool ok, const QJsonObject &playData, const QString &err)> cb);
 
