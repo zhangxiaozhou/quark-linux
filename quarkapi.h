@@ -1,0 +1,106 @@
+#pragma once
+
+#include <QJsonArray>
+#include <QJsonObject>
+#include <QList>
+#include <QNetworkCookie>
+#include <QObject>
+#include <QTimer>
+#include <QUrlQuery>
+
+#include <functional>
+
+#include "curlhttp.h"
+
+struct ApiResult {
+    bool ok = false;
+    QJsonObject data;      // response "data"（对象形态）
+    QJsonArray dataArray;  // response "data"（数组形态，如 /file/download）
+    QString error;
+    int code = 0;
+};
+
+/*
+ * 夸克网盘 API 客户端。
+ * 协议细节见 ~/quark-re/protocol.md（2026-12-02 全链路实测）。
+ *
+ * 鉴权：Cookie（.quark.cn 域，手动拼 Cookie 头）+ 每响应 Set-Cookie 滚动更新。
+ * 传输：libcurl（QNAM 的 TLS 指纹被夸克 WAF 拦截，见 curlhttp.h 注释）。
+ */
+class QuarkApi : public QObject {
+    Q_OBJECT
+public:
+    using Callback = std::function<void(const ApiResult &)>;
+
+    explicit QuarkApi(QObject *parent = nullptr);
+
+    // ---- 会话 ----
+    bool loadSession();
+    // 网页登录收割：直接注入 Cookie 并持久化（WebLoginDialog 用）
+    void loadCookies(const QList<QNetworkCookie> &cookies);
+    bool hasSession() const;
+    void saveSession() const;
+    void saveSessionTo(const QString &path) const;   // 诊断副本用
+    void clearSession();
+    QString cookieHeader() const;
+    QStringList cookieNames() const;                 // 诊断用
+    QString userAgent() const { return m_userAgent; }
+
+    // ---- 登录（uop.quark.cn，扫码）----
+    // 申请二维码 token；成功后本对象持有 requestId（轮询要复用同一个）
+    void requestQrToken(std::function<void(bool ok, const QString &tokenOrError)> cb);
+    // state: 0=等待扫码 1=已确认(登录态 Cookie 已入袋) 2=已过期/失效
+    void pollQrStatus(const QString &token,
+                      std::function<void(int state, const QString &msg)> cb);
+    // st 兑换：GET pan.quark.cn/account/usercode?st= → 响应 Set-Cookie 登录态
+    // （2026-12-02 实测：扫码成功响应只给 service_ticket，不再直接下发 Cookie）
+    void exchangeServiceTicket(const QString &ticket,
+                               std::function<void(bool ok, const QString &err)> cb);
+    // 账号昵称：GET pan.quark.cn/account/info（drive 的 /member 无昵称字段）
+    // cb(ok, 昵称或脱敏手机号)；仅现有登录 Cookie 即可访问
+    void fetchAccountInfo(std::function<void(bool ok, const QString &name)> cb);
+
+    // ---- 网盘 ----
+    void fetchMember(Callback cb);
+    void fetchFileList(const QString &pdirFid,
+                       std::function<void(bool ok, const QJsonArray &list, const QString &err)> cb);
+    void fetchDownloadUrl(const QString &fid,
+                          std::function<void(bool ok, const QString &url, const QString &err)> cb);
+    // 下载文件到本地路径（取直链后流式落盘；字幕等小文件用，不走传输列表）
+    void downloadToFile(const QString &fid, const QString &filePath,
+                        std::function<void(bool ok, const QString &err)> cb);
+    void createFolder(const QString &pdirFid, const QString &name, Callback cb);
+    void renameFile(const QString &fid, const QString &newName, Callback cb);
+    void deleteFiles(const QStringList &fids, Callback cb);       // 异步任务
+    void fetchTask(const QString &taskId, Callback cb);
+    void fetchPlayInfo(const QString &fid,
+                       std::function<void(bool ok, const QJsonObject &playData, const QString &err)> cb);
+
+    // ---- 上传原语（TransferManager 组合调用）----
+    void uploadPre(const QJsonObject &body, Callback cb);
+    void uploadGetUrls(const QJsonObject &body, Callback cb);
+    void uploadAuth(const QJsonObject &body, Callback cb);
+    void uploadFinish(const QJsonObject &body, Callback cb);
+
+    // 上传用 format_type 映射
+    static QString formatTypeForFile(const QString &fileName);
+
+signals:
+    void sessionExpired();
+
+private:
+    enum Host { DriveHost, UopHost, PanHost };
+    QUrl buildUrl(Host host, const QString &path, const QUrlQuery &query) const;
+    CurlHttp::Headers browserHeaders(bool post) const;
+    void send(Host host, const QString &path, const QUrlQuery &query,
+              const QJsonObject &body /* null => GET */, Callback cb);
+    void harvestCookies(const QList<QByteArray> &rawHeaders);
+    void parseAndDispatch(const HttpResult &r, Callback cb);
+
+    CurlHttp m_http;
+    QList<QNetworkCookie> m_cookies;
+    QTimer *m_saveTimer = nullptr;   // Cookie 轮转后去抖落盘
+    QString m_userAgent =
+        QStringLiteral("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
+    QString m_loginRequestId;   // 扫码登录用的 request_id（申请与轮询必须一致）
+};

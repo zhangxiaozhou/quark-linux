@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=夸克网盘
+Comment=夸克网盘 Linux 客户端(非官方)
+Exec=quark-linux
+Icon=quark-linux
+Terminal=false
+Categories=Network;FileTools;
+StartupWMClass=quark-linux

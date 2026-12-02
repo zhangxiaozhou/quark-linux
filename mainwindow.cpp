@@ -1,0 +1,793 @@
+#include <QStringView>
+#include "mainwindow.h"
+
+#include "filelistmodel.h"
+#include "playerwindow.h"
+#include "quarkapi.h"
+#include "transfermanager.h"
+
+#include <QButtonGroup>
+#include <QDir>
+#include <QFileDialog>
+#include <QHBoxLayout>
+#include <QHeaderView>
+#include <QInputDialog>
+#include <QJsonArray>
+#include <QJsonObject>
+#include <QKeyEvent>
+#include <QDebug>
+#include <QLabel>
+#include <QLineEdit>
+#include <QMenu>
+#include <QMessageBox>
+#include <QProgressBar>
+#include <QPushButton>
+#include <QShortcut>
+#include <QStackedWidget>
+#include <QStandardPaths>
+#include <QStatusBar>
+#include <QStyle>
+#include <QTreeView>
+#include <QTreeWidget>
+#include <QVBoxLayout>
+
+using namespace Qt::StringLiterals;
+
+// 是否可播放：服务器 format_type 为 video 前缀（实测返回 "video/mp4" 等 MIME），
+// 或扩展名是常见视频格式（兜底：服务器分类可能缺失）
+static bool isVideoEntry(const QJsonObject &o)
+{
+    if (o.value(u"dir"_s).toBool()) return false;
+    if (o.value(u"format_type"_s).toString().startsWith(u"video"_s)) return true;
+    static const QStringList exts = {u".mp4"_s, u".mkv"_s, u".avi"_s, u".mov"_s, u".flv"_s,
+                                     u".ts"_s, u".wmv"_s, u".webm"_s, u".m2ts"_s, u".rmvb"_s,
+                                     u".mpg"_s, u".mpeg"_s, u".m4v"_s, u".3gp"_s};
+    const QString name = o.value(u"file_name"_s).toString();
+    for (const QString &e : exts)
+        if (name.endsWith(e, Qt::CaseInsensitive)) return true;
+    return false;
+}
+
+MainWindow::MainWindow(QuarkApi *api, QWidget *parent)
+    : QMainWindow(parent), m_api(api)
+{
+    m_transfers = new TransferManager(m_api, this);
+    m_downloadDir = QStandardPaths::writableLocation(QStandardPaths::DownloadLocation);
+    setupUi();
+    connect(m_api, &QuarkApi::sessionExpired, this, [this]() {
+        QMessageBox::warning(this, u"登录态失效"_s, u"登录已过期，请重新扫码登录。"_s);
+        m_api->clearSession();
+        qApp->exit(1000);   // main.cpp 里以 1000 退出码重启登录流程
+    });
+    refresh();
+}
+
+void MainWindow::setupUi()
+{
+    setWindowTitle(u"夸克网盘"_s);
+    resize(1100, 700);
+
+    // 夸克蓝主色（可调）
+    const QString blue = u"#4C84FF"_s;
+    setStyleSheet(uR"(
+        /* 侧边栏 */
+        #sidebar { background: #F5F6F8; border-right: 1px solid #E5E7EB; }
+        QLabel#logo { font-size: 16px; font-weight: 700; color: #1F2329; }
+        QPushButton[nav="true"] {
+            text-align: left; border: none; border-radius: 8px;
+            padding: 9px 14px; font-size: 14px; color: #4B5563;
+        }
+        QPushButton[nav="true"]:hover { background: #EBEDF0; }
+        QPushButton[nav="true"]:checked { background: #E6EEFF; color: %1; font-weight: 600; }
+        /* 主操作（上传）按钮 */
+        QPushButton#primaryBtn {
+            background: %1; color: white; border: none; border-radius: 6px;
+            padding: 6px 16px; font-size: 13px;
+        }
+        QPushButton#primaryBtn:hover { background: #3D72E8; }
+        QPushButton#toolBtn {
+            border: 1px solid #D5D9E0; border-radius: 6px; padding: 5px 12px;
+            font-size: 13px; color: #374151; background: white;
+        }
+        QPushButton#toolBtn:hover { border-color: %1; color: %1; }
+        QPushButton#iconBtn { border: none; border-radius: 6px; background: transparent; }
+        QPushButton#iconBtn:hover { background: #EBEDF0; }
+        QPushButton#accountBtn {
+            border: 1px solid #D5D9E0; border-radius: 6px; background: white;
+            padding: 6px 10px; color: #374151; text-align: left; font-size: 13px;
+        }
+        /* 内容区卡片 */
+        QTreeView, QTreeWidget {
+            background: white; border: 1px solid #E5E7EB; border-radius: 8px;
+        }
+        QTreeView::item, QTreeWidget::item { padding: 4px 0; }
+        QTreeView::item:hover, QTreeWidget::item:hover { background: #F3F6FF; }
+        QTreeView::item:selected, QTreeWidget::item:selected { background: #E6EEFF; color: #1F2329; }
+        /* 容量条 */
+        QProgressBar#capBar {
+            border: none; background: #E5E7EB; border-radius: 4px; max-height: 8px;
+        }
+        QProgressBar#capBar::chunk { background: %1; border-radius: 4px; }
+    )"_s.arg(blue));
+
+    // 骨架：侧边栏 + 内容区（顶栏 + 页面栈）
+    auto *body = new QWidget;
+    auto *lay = new QHBoxLayout(body);
+    lay->setContentsMargins(0, 0, 0, 0);
+    lay->setSpacing(0);
+    lay->addWidget(setupSidebar());
+
+    auto *content = new QWidget;
+    auto *vlay = new QVBoxLayout(content);
+    vlay->setContentsMargins(12, 8, 12, 8);
+    vlay->setSpacing(8);
+    vlay->addWidget(setupTopBar());
+
+    m_stack = new QStackedWidget;
+    setupFilePage();
+    setupTransferPage();
+    vlay->addWidget(m_stack, 1);
+
+    lay->addWidget(content, 1);
+    setCentralWidget(body);
+
+    // 细状态栏：列表状态 + 播放/传输提示
+    m_statusLeft = new QLabel;
+    statusBar()->addWidget(m_statusLeft, 1);
+    statusBar()->setSizeGripEnabled(false);
+}
+
+QWidget *MainWindow::setupSidebar()
+{
+    auto *side = new QWidget;
+    side->setObjectName(u"sidebar"_s);
+    side->setFixedWidth(190);
+    auto *lay = new QVBoxLayout(side);
+    lay->setContentsMargins(10, 14, 10, 12);
+    lay->setSpacing(4);
+
+    auto *logo = new QLabel(u"夸克网盘"_s);
+    logo->setObjectName(u"logo"_s);
+    lay->addWidget(logo);
+    lay->addSpacing(10);
+
+    // 导航：文件 / 传输（互斥，切页面栈）
+    m_navFiles = new QPushButton(u"文件"_s);
+    m_navTransfers = new QPushButton(u"传输"_s);
+    auto *group = new QButtonGroup(this);
+    group->setExclusive(true);
+    group->addButton(m_navFiles, 0);
+    group->addButton(m_navTransfers, 1);
+    connect(group, &QButtonGroup::idClicked, this, [this](int id) {
+        m_stack->setCurrentIndex(id);
+    });
+    m_navFiles->setChecked(true);
+    lay->addWidget(m_navFiles);
+    lay->addWidget(m_navTransfers);
+
+    lay->addStretch(1);
+
+    // 账号区：会员 + 容量 + 账号菜单
+    m_memberLabel = new QLabel(u"…"_s);
+    m_memberLabel->setStyleSheet(u"color:#6B7280; font-size:12px;"_s);
+    m_capacityBar = new QProgressBar;
+    m_capacityBar->setObjectName(u"capBar"_s);
+    m_capacityBar->setTextVisible(false);
+    m_capacityBar->setRange(0, 100);
+    m_capacityLabel = new QLabel;
+    m_capacityLabel->setStyleSheet(u"color:#9CA3AF; font-size:11px;"_s);
+    m_accountBtn = new QPushButton(u"账号 ▾"_s);
+    m_accountBtn->setObjectName(u"accountBtn"_s);
+    connect(m_accountBtn, &QPushButton::clicked, this, &MainWindow::showAccountMenu);
+
+    // 昵称来自 pan.quark.cn/account/info（drive /member 无此字段），失败保持"账号"
+    m_api->fetchAccountInfo([this](bool ok, const QString &name) {
+        if (!ok) return;
+        m_accountName = name;
+        updateAccountBtn();
+    });
+
+    lay->addWidget(m_memberLabel);
+    lay->addWidget(m_capacityBar);
+    lay->addWidget(m_capacityLabel);
+    lay->addSpacing(6);
+    lay->addWidget(m_accountBtn);
+    return side;
+}
+
+QWidget *MainWindow::setupTopBar()
+{
+    auto *bar = new QWidget;
+    auto *lay = new QHBoxLayout(bar);
+    lay->setContentsMargins(0, 0, 0, 0);
+    lay->setSpacing(8);
+
+    auto *back = new QPushButton;
+    back->setObjectName(u"iconBtn"_s);
+    back->setIcon(style()->standardIcon(QStyle::SP_ArrowBack));
+    back->setToolTip(u"返回上一级"_s);
+    back->setFlat(true);
+    connect(back, &QPushButton::clicked, this, &MainWindow::goBack);
+
+    // 面包屑：路径段为链接，点击跳转
+    m_crumbLabel = new QLabel;
+    m_crumbLabel->setObjectName(u"crumb"_s);
+    connect(m_crumbLabel, &QLabel::linkActivated, this, [this](const QString &fid) {
+        for (const auto &p : m_path)
+            if (p.fid == fid) { navigateTo(p.fid, p.name); break; }
+    });
+
+    m_search = new QLineEdit;
+    m_search->setPlaceholderText(u"搜索当前目录…"_s);
+    m_search->setClearButtonEnabled(true);
+    m_search->setFixedWidth(190);
+    // 搜索过滤（文件名包含）
+    connect(m_search, &QLineEdit::textChanged, this, [this](const QString &text) {
+        for (int i = 0; i < m_model->rowCount(); ++i) {
+            const QString name = m_model->index(i, FileListModel::ColName)
+                                     .data(FileListModel::NameRole).toString();
+            m_view->setRowHidden(i, {}, !text.isEmpty() && !name.contains(text, Qt::CaseInsensitive));
+        }
+    });
+
+    auto *refreshBtn = new QPushButton;
+    refreshBtn->setObjectName(u"iconBtn"_s);
+    refreshBtn->setIcon(style()->standardIcon(QStyle::SP_BrowserReload));
+    refreshBtn->setToolTip(u"刷新"_s);
+    refreshBtn->setFlat(true);
+    connect(refreshBtn, &QPushButton::clicked, this, &MainWindow::refresh);
+
+    auto *newFolderBtn = new QPushButton(u"新建文件夹"_s);
+    newFolderBtn->setObjectName(u"toolBtn"_s);
+    connect(newFolderBtn, &QPushButton::clicked, this, &MainWindow::newFolder);
+
+    auto *dlBtn = new QPushButton(u"下载"_s);
+    dlBtn->setObjectName(u"toolBtn"_s);
+    connect(dlBtn, &QPushButton::clicked, this, &MainWindow::downloadSelected);
+
+    auto *uploadBtn = new QPushButton(u"上传"_s);
+    uploadBtn->setObjectName(u"primaryBtn"_s);
+    connect(uploadBtn, &QPushButton::clicked, this, &MainWindow::uploadFiles);
+
+    lay->addWidget(back);
+    lay->addWidget(m_crumbLabel);
+    lay->addStretch(1);
+    lay->addWidget(m_search);
+    lay->addWidget(refreshBtn);
+    lay->addWidget(newFolderBtn);
+    lay->addWidget(dlBtn);
+    lay->addWidget(uploadBtn);
+    return bar;
+}
+
+void MainWindow::setupFilePage()
+{
+    m_model = new FileListModel(this);
+    m_view = new QTreeView;
+    m_view->setModel(m_model);
+    m_view->setRootIsDecorated(false);
+    m_view->setAlternatingRowColors(true);
+    m_view->setSelectionMode(QAbstractItemView::ExtendedSelection);
+    m_view->setSelectionBehavior(QAbstractItemView::SelectRows);
+    m_view->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    m_view->setSortingEnabled(false);
+    m_view->header()->setStretchLastSection(false);
+    m_view->header()->setSectionResizeMode(FileListModel::ColName, QHeaderView::Stretch);
+    m_view->header()->setSectionResizeMode(FileListModel::ColSize, QHeaderView::ResizeToContents);
+    m_view->header()->setSectionResizeMode(FileListModel::ColModified, QHeaderView::ResizeToContents);
+    m_view->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(m_view, &QTreeView::doubleClicked, this, &MainWindow::onActivated);
+    connect(m_view, &QTreeView::customContextMenuRequested, this, &MainWindow::onContextMenu);
+    // 回车进入/打开
+    auto *enter = new QShortcut(QKeySequence(Qt::Key_Return), m_view);
+    connect(enter, &QShortcut::activated, this, [this]() {
+        const auto sel = selectedEntries();
+        if (!sel.isEmpty()) openEntry(sel.first());
+    });
+    // 删除键
+    auto *del = new QShortcut(QKeySequence(Qt::Key_Delete), m_view);
+    connect(del, &QShortcut::activated, this, &MainWindow::doDelete);
+    m_stack->addWidget(m_view);
+}
+
+void MainWindow::setupTransferPage()
+{
+    m_transferView = new QTreeWidget;
+    m_transferView->setHeaderLabels({u"文件"_s, u"类型"_s, u"进度"_s, u"速度"_s, u"状态"_s});
+    m_transferView->setRootIsDecorated(false);
+    m_transferView->header()->setStretchLastSection(false);
+    m_transferView->header()->setSectionResizeMode(0, QHeaderView::Stretch);
+    m_transferView->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(m_transferView, &QTreeWidget::customContextMenuRequested, this, [this](const QPoint &pos) {
+        QTreeWidgetItem *tw = m_transferView->itemAt(pos);
+        if (!tw) return;
+        const int idx = m_transferView->indexOfTopLevelItem(tw);
+        auto *item = m_transfers->items().value(idx);
+        if (!item) return;
+        QMenu menu;
+        if (item->state == TransferItem::Running || item->state == TransferItem::Preparing
+            || item->state == TransferItem::Queued) {
+            connect(menu.addAction(u"取消"_s), &QAction::triggered,
+                    this, [this, item]() { m_transfers->cancel(item); });
+        }
+        connect(menu.addAction(u"从列表移除"_s), &QAction::triggered,
+                this, [this, item]() { m_transfers->remove(item); });
+        menu.exec(m_transferView->viewport()->mapToGlobal(pos));
+    });
+    m_stack->addWidget(m_transferView);
+
+    // 新任务 → 刷新列表、切到传输页（官方行为），侧边栏按钮显示进行中数量
+    connect(m_transfers, &TransferManager::itemAdded, this, [this](int row) {
+        Q_UNUSED(row);
+        refreshTransferView();
+        updateNavBadges();
+        m_stack->setCurrentIndex(1);
+        m_navTransfers->setChecked(true);
+    });
+    connect(m_transfers, &TransferManager::itemChanged, this, [this](int row) {
+        if (row >= 0 && row < m_transfers->items().size())
+            updateTransferRow(row);
+        else
+            refreshTransferView();
+        updateNavBadges();
+    });
+    connect(m_transfers, &TransferManager::allTransfersFinished, this, [this]() {
+        updateNavBadges();
+        statusBar()->showMessage(u"全部传输完成"_s, 4000);
+    });
+}
+
+// ---------------------------------------------------------------- 账号区
+
+void MainWindow::updateAccountArea(const QJsonObject &member)
+{
+    const QString mt = member.value(u"member_type"_s).toString();
+    const QString label = (mt == u"NORMAL") ? u"普通会员"_s
+                       : (mt == u"SUPER_VIP"_s || mt == u"Z_VIP"_s) ? u"超级会员"_s : mt;
+    const qint64 used = qint64(member.value(u"use_capacity"_s).toDouble())
+                      + qint64(member.value(u"secret_use_capacity"_s).toDouble());
+    const qint64 total = qint64(member.value(u"total_capacity"_s).toDouble())
+                       + qint64(member.value(u"secret_total_capacity"_s).toDouble());
+    m_memberLabel->setText(label);
+    m_capacityLabel->setText(u"%1 / %2"_s.arg(FileListModel::formatSize(used),
+                                               FileListModel::formatSize(total)));
+    if (total > 0)
+        m_capacityBar->setValue(int(used * 100 / total));
+}
+
+// 侧边栏账号按钮：昵称（过长缩写）+ 展开箭头
+void MainWindow::updateAccountBtn()
+{
+    QString name = m_accountName;
+    if (!name.isEmpty() && name.size() > 14)
+        name = name.left(12) + u"…"_s;   // 过长缩写，避免把侧边栏撑宽
+    m_accountBtn->setText(name.isEmpty() ? u"账号 ▾"_s : name + u" ▾"_s);
+}
+
+void MainWindow::updateNavBadges()
+{
+    int active = 0;
+    for (const auto *t : m_transfers->items())
+        if (t->state == TransferItem::Queued || t->state == TransferItem::Preparing
+            || t->state == TransferItem::Running)
+            ++active;
+    m_navTransfers->setText(active > 0 ? u"传输 · %1"_s.arg(active) : u"传输"_s);
+}
+
+void MainWindow::showAccountMenu()
+{
+    QMenu menu(this);
+    if (!m_accountName.isEmpty()) {
+        QAction *id = menu.addAction(m_accountName);   // 完整昵称（按钮上可能被缩写）
+        id->setEnabled(false);
+        menu.addSeparator();
+    }
+    connect(menu.addAction(u"切换账号…"_s), &QAction::triggered, this, &MainWindow::switchAccount);
+    connect(menu.addAction(u"退出登录"_s), &QAction::triggered, this, &MainWindow::logout);
+    menu.addSeparator();
+    connect(menu.addAction(u"更改下载目录…"_s), &QAction::triggered, this, &MainWindow::chooseDownloadDir);
+    menu.addSeparator();
+    connect(menu.addAction(u"关于"_s), &QAction::triggered, this, &MainWindow::showAbout);
+    // 按钮在侧边栏底部：菜单向上弹
+    const QSize sz = menu.sizeHint();
+    const QPoint pos = m_accountBtn->mapToGlobal(QPoint(0, 0));
+    menu.exec(QPoint(pos.x(), pos.y() - sz.height()));
+}
+
+bool MainWindow::hasActiveTransfers() const
+{
+    for (const auto *t : m_transfers->items())
+        if (t->state == TransferItem::Running || t->state == TransferItem::Preparing)
+            return true;
+    return false;
+}
+
+void MainWindow::switchAccount()
+{
+    const QString extra = hasActiveTransfers()
+        ? u"\n\n注意：还有传输任务正在进行，继续将中断。"_s : QString();
+    if (QMessageBox::question(this, u"切换账号"_s,
+                              u"切换账号将结束当前会话，需要重新扫码登录。"_s + extra)
+        != QMessageBox::Yes)
+        return;
+    m_api->clearSession();
+    qApp->exit(1000);   // main.cpp 里以 1000 退出码重走登录流程
+}
+
+void MainWindow::logout()
+{
+    const QString extra = hasActiveTransfers()
+        ? u"\n\n注意：还有传输任务正在进行，继续将中断。"_s : QString();
+    if (QMessageBox::question(this, u"退出登录"_s,
+                              u"确定退出当前账号吗？"_s + extra)
+        != QMessageBox::Yes)
+        return;
+    m_api->clearSession();
+    qApp->exit(1000);
+}
+
+// ---------------------------------------------------------------- 导航
+
+void MainWindow::refresh()
+{
+    if (m_path.isEmpty()) m_path.append({u"0"_s, u"全部文件"_s});
+    const QString fid = m_path.last().fid;
+    m_statusLeft->setText(u"正在加载…"_s);
+    m_api->fetchFileList(fid, [this](bool ok, const QJsonArray &list, const QString &err) {
+        if (!ok) {
+            m_statusLeft->setText(u"加载失败"_s);
+            QMessageBox::warning(this, u"加载失败"_s, err);
+            return;
+        }
+        m_model->setFiles(list);
+        m_statusLeft->setText(u"共 %1 个项目"_s.arg(list.size()));
+        updateBreadcrumb();
+        // 无头播放自检：QUARK_PLAY=文件名（可只写前缀）→ 列表加载后自动双击该视频
+        const QString autoPlay = qEnvironmentVariable("QUARK_PLAY");
+        if (!autoPlay.isEmpty() && !m_autoPlayDone) {
+            m_autoPlayDone = true;
+            for (int i = 0; i < m_model->rowCount(); ++i) {
+                const QJsonObject f = m_model->at(i);
+                if (isVideoEntry(f) && f.value(u"file_name"_s).toString().contains(autoPlay)) {
+                    qWarning() << "[selftest] auto-play:" << f.value(u"file_name"_s).toString()
+                               << "fid=" << f.value(u"fid"_s).toString();
+                    playEntry(f);
+                    return;
+                }
+            }
+            qWarning() << "[selftest] QUARK_PLAY: no video matched" << autoPlay;
+        }
+    });
+    // 用户信息 → 侧边栏账号区
+    m_api->fetchMember([this](const ApiResult &r) {
+        if (r.ok) updateAccountArea(r.data);
+    });
+}
+
+void MainWindow::navigateTo(const QString &fid, const QString &name)
+{
+    // 回退到已有层级则截断，否则追加
+    int found = -1;
+    for (int i = 0; i < m_path.size(); ++i)
+        if (m_path[i].fid == fid) { found = i; break; }
+    if (found >= 0) m_path = m_path.mid(0, found + 1);
+    else m_path.append({fid, name});
+    refresh();
+}
+
+void MainWindow::goBack()
+{
+    if (m_path.size() > 1) {
+        m_path.removeLast();
+        refresh();
+    }
+}
+
+void MainWindow::updateBreadcrumb()
+{
+    // 富文本面包屑：历史层级为链接，当前层级加粗
+    QString html;
+    for (int i = 0; i < m_path.size(); ++i) {
+        if (i > 0)
+            html += u" <span style='color:#9CA3AF'>›</span> "_s;
+        const QString name = m_path[i].name.toHtmlEscaped();
+        if (i == m_path.size() - 1)
+            html += u"<span style='font-weight:600'>%1</span>"_s.arg(name);
+        else
+            html += u"<a href='%1' style='text-decoration:none;color:#374151'>%2</a>"_s
+                        .arg(m_path[i].fid, name);
+    }
+    m_crumbLabel->setText(html);
+}
+
+// ---------------------------------------------------------------- 交互
+
+QList<QJsonObject> MainWindow::selectedEntries() const
+{
+    QList<QJsonObject> out;
+    const auto sel = m_view->selectionModel()->selectedRows(FileListModel::ColName);
+    for (const auto &idx : sel)
+        out.append(idx.data(FileListModel::JsonRole).toJsonObject());
+    return out;
+}
+
+void MainWindow::onActivated(const QModelIndex &idx)
+{
+    const QJsonObject o = idx.data(FileListModel::JsonRole).toJsonObject();
+    openEntry(o);
+}
+
+void MainWindow::openEntry(const QJsonObject &o)
+{
+    if (o.value(u"dir"_s).toBool()) {
+        navigateTo(o.value(u"fid"_s).toString(), o.value(u"file_name"_s).toString());
+        return;
+    }
+    if (isVideoEntry(o))
+        playEntry(o);
+    else
+        downloadEntries({o});
+}
+
+void MainWindow::onContextMenu(const QPoint &pos)
+{
+    const QModelIndex idx = m_view->indexAt(pos);
+    if (!idx.isValid()) return;
+    m_view->selectionModel()->select(idx, QItemSelectionModel::SelectCurrent
+                                             | QItemSelectionModel::Rows);
+    const auto sel = selectedEntries();
+    if (sel.isEmpty()) return;
+    const bool single = sel.size() == 1;
+    const QJsonObject o = sel.first();
+    const bool isDir = o.value(u"dir"_s).toBool();
+    const bool isVideo = isVideoEntry(o);
+
+    QMenu menu(this);
+    if (single && isDir)
+        connect(menu.addAction(u"打开"_s), &QAction::triggered, this, [this, o]() { openEntry(o); });
+    if (isVideo)
+        connect(menu.addAction(u"播放"_s), &QAction::triggered, this, [this, o]() { playEntry(o); });
+    connect(menu.addAction(u"下载到本地…"_s), &QAction::triggered,
+            this, &MainWindow::downloadSelected);
+    menu.addSeparator();
+    if (single)
+        connect(menu.addAction(u"重命名…"_s), &QAction::triggered, this, &MainWindow::doRename);
+    connect(menu.addAction(u"删除"_s), &QAction::triggered, this, &MainWindow::doDelete);
+    menu.exec(m_view->viewport()->mapToGlobal(pos));
+}
+
+void MainWindow::newFolder()
+{
+    const QString name = QInputDialog::getText(this, u"新建文件夹"_s, u"文件夹名称："_s,
+                                               QLineEdit::Normal, u"新建文件夹"_s);
+    if (name.isEmpty()) return;
+    m_api->createFolder(m_path.last().fid, name, [this](const ApiResult &r) {
+        if (!r.ok) QMessageBox::warning(this, u"新建失败"_s, r.error);
+        refresh();
+    });
+}
+
+void MainWindow::doRename()
+{
+    const auto sel = selectedEntries();
+    if (sel.size() != 1) return;
+    const QJsonObject o = sel.first();
+    const QString old = o.value(u"file_name"_s).toString();
+    const QString name = QInputDialog::getText(this, u"重命名"_s, u"新名称："_s,
+                                               QLineEdit::Normal, old);
+    if (name.isEmpty() || name == old) return;
+    m_api->renameFile(o.value(u"fid"_s).toString(), name, [this](const ApiResult &r) {
+        if (!r.ok) QMessageBox::warning(this, u"重命名失败"_s, r.error);
+        refresh();
+    });
+}
+
+void MainWindow::doDelete()
+{
+    const auto sel = selectedEntries();
+    if (sel.isEmpty()) return;
+    QStringList fids, names;
+    for (const auto &o : sel) {
+        fids << o.value(u"fid"_s).toString();
+        names << o.value(u"file_name"_s).toString();
+    }
+    if (QMessageBox::question(this, u"删除"_s,
+                              u"确定删除 %1 吗？"_s.arg(names.join(u"、"_s)))
+        != QMessageBox::Yes)
+        return;
+    m_api->deleteFiles(fids, [this](const ApiResult &r) {
+        if (!r.ok) {
+            QMessageBox::warning(this, u"删除失败"_s, r.error);
+            return;
+        }
+        waitTaskThenRefresh(r.data.value(u"task_id"_s).toString(), u"删除"_s);
+    });
+}
+
+void MainWindow::waitTaskThenRefresh(const QString &taskId, const QString &what)
+{
+    if (taskId.isEmpty()) { refresh(); return; }
+    m_statusLeft->setText(what + u"进行中…"_s);
+    auto *pollCount = new int(0);
+    auto *timer = new QTimer(this);
+    timer->setInterval(800);
+    connect(timer, &QTimer::timeout, this, [this, timer, pollCount, taskId]() {
+        if (++(*pollCount) > 40) {   // ~32s 兜底
+            timer->stop();
+            timer->deleteLater();
+            delete pollCount;
+            refresh();
+            return;
+        }
+        m_api->fetchTask(taskId, [this, timer, pollCount](const ApiResult &r) {
+            const int st = int(r.data.value(u"status"_s).toDouble(-1));
+            if (st >= 2 || !r.ok) {   // 2=完成
+                timer->stop();
+                timer->deleteLater();
+                delete pollCount;
+                refresh();
+            }
+        });
+    });
+    timer->start();
+}
+
+void MainWindow::downloadSelected() { downloadEntries(selectedEntries()); }
+
+void MainWindow::downloadEntries(const QList<QJsonObject> &entries)
+{
+    if (entries.isEmpty()) return;
+    const QString dir = QFileDialog::getExistingDirectory(
+        this, u"选择保存位置"_s, m_downloadDir);
+    if (dir.isEmpty()) return;
+    m_downloadDir = dir;
+    for (const auto &o : entries) {
+        if (o.value(u"dir"_s).toBool()) continue;   // 目录下载后续版本支持
+        m_transfers->enqueueDownload(o.value(u"fid"_s).toString(),
+                                     o.value(u"file_name"_s).toString(),
+                                     qint64(o.value(u"size"_s).toDouble()), dir);
+    }
+}
+
+void MainWindow::playEntry(const QJsonObject &o)
+{
+    const QString fid = o.value(u"fid"_s).toString();
+    const QString name = o.value(u"file_name"_s).toString();
+    statusBar()->showMessage(u"正在获取播放地址…"_s, 3000);
+
+    // 当前目录里的字幕文件 → 播放器字幕候选（同名字幕自动加载）
+    QList<CloudSubtitle> subs;
+    for (int i = 0; i < m_model->rowCount(); ++i) {
+        const QJsonObject f = m_model->at(i);
+        if (f.value(u"dir"_s).toBool()) continue;
+        const QString fn = f.value(u"file_name"_s).toString();
+        for (const QString &ext : {u".srt"_s, u".ass"_s, u".ssa"_s, u".vtt"_s})
+            if (fn.endsWith(ext, Qt::CaseInsensitive)) {
+                subs.append({fn, f.value(u"fid"_s).toString()});
+                break;
+            }
+    }
+
+    m_api->fetchPlayInfo(fid, [this, name, subs](bool ok, const QJsonObject &data, const QString &err) {
+        if (!ok) {
+            // 转码中或失败：回退到下载原文件
+            const QString msg = err;
+            if (msg.contains(u"transcoding"_s) || msg.contains(u"转码"_s)) {
+                QMessageBox::information(this, name, u"视频转码中，暂不能在线播放。"_s);
+            } else {
+                QMessageBox::warning(this, u"播放失败"_s, err);
+            }
+            return;
+        }
+        // 全部可用流（不同分辨率），默认清晰度作为初始
+        const QJsonArray list = data.value(u"video_list"_s).toArray();
+        QList<PlayStream> streams;
+        int initial = 0;
+        const QString def = data.value(u"default_resolution"_s).toString();
+        for (const auto &v : list) {
+            const QJsonObject vo = v.toObject();
+            const QString url = vo.value(u"video_info"_s).toObject().value(u"url"_s).toString();
+            if (url.isEmpty()) continue;
+            const QString res = vo.value(u"resolution"_s).toString();
+            if (res == def) initial = streams.size();
+            streams.append({res, url});
+        }
+        if (streams.isEmpty()) {
+            QMessageBox::warning(this, u"播放失败"_s, u"未找到可播放的流"_s);
+            return;
+        }
+        auto *player = new PlayerWindow(name, streams, initial, m_api->userAgent(),
+                                        subs, m_api);
+        player->show();
+    });
+}
+
+void MainWindow::playSelected()
+{
+    const auto sel = selectedEntries();
+    if (!sel.isEmpty()) playEntry(sel.first());
+}
+
+void MainWindow::uploadFiles()
+{
+    const QStringList files = QFileDialog::getOpenFileNames(this, u"选择要上传的文件"_s,
+                                                            QDir::homePath());
+    if (files.isEmpty()) return;
+    for (const QString &f : files)
+        m_transfers->enqueueUpload(f, m_path.last().fid);
+}
+
+void MainWindow::chooseDownloadDir()
+{
+    const QString dir = QFileDialog::getExistingDirectory(this, u"默认下载目录"_s, m_downloadDir);
+    if (!dir.isEmpty()) m_downloadDir = dir;
+}
+
+void MainWindow::showAbout()
+{
+    QMessageBox::about(this, u"关于 quark-linux"_s,
+                       u"夸克网盘 Linux 客户端（非官方）\n\n"
+                       u"Qt %1 · 协议层基于网页版逆向\n"
+                       u"仅供建议学习交流使用"_s.arg(QString::fromLatin1(qVersion())));
+}
+
+// ---------------------------------------------------------------- 传输视图
+
+QString MainWindow::stateText(const TransferItem *t) const
+{
+    switch (t->state) {
+    case TransferItem::Queued: return u"排队中"_s;
+    case TransferItem::Preparing: return t->hashPhase ? u"计算哈希…"_s : u"准备中…"_s;
+    case TransferItem::Running: {
+        if (t->total > 0) {
+            const int pct = int(t->done * 100 / t->total);
+            return QString::number(pct) + u"%"_s;
+        }
+        return u"传输中"_s;
+    }
+    case TransferItem::Done: return u"完成 ✓"_s;
+    case TransferItem::Failed: return u"失败："_s + t->error;
+    case TransferItem::Canceled: return u"已取消"_s;
+    }
+    return {};
+}
+
+void MainWindow::updateTransferRow(int row)
+{
+    const auto items = m_transfers->items();
+    if (row < 0 || row >= items.size()) return;
+    const TransferItem *t = items[row];
+    QTreeWidgetItem *it = m_transferView->topLevelItem(row);
+    if (!it) return;
+    it->setText(0, t->fileName);
+    it->setText(1, t->kind == TransferItem::Download ? u"下载"_s : u"上传"_s);
+    it->setText(2, t->total > 0
+                    ? u"%1 / %2"_s.arg(FileListModel::formatSize(t->done),
+                                       FileListModel::formatSize(t->total))
+                    : u"—"_s);
+    it->setText(3, t->speed);
+    it->setText(4, stateText(t));
+}
+
+void MainWindow::refreshTransferView()
+{
+    m_transferView->clear();
+    const auto items = m_transfers->items();
+    for (int i = 0; i < items.size(); ++i) {
+        m_transferView->addTopLevelItem(new QTreeWidgetItem);
+        updateTransferRow(i);
+    }
+}
+
+void MainWindow::closeEvent(QCloseEvent *e)
+{
+    // 有传输进行中时提示
+    if (hasActiveTransfers()) {
+        const auto btn = QMessageBox::question(
+            this, u"传输进行中"_s,
+            u"还有传输任务正在进行，退出将中断。确定退出吗？"_s,
+            QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+        if (btn != QMessageBox::Yes) { e->ignore(); return; }
+    }
+    e->accept();
+}

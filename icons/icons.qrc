@@ -1,0 +1,5 @@
+<RCC>
+  <qresource prefix="/icons">
+    <file alias="quark-linux.png">quark-linux.png</file>
+  </qresource>
+</RCC>

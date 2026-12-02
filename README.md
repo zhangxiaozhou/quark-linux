@@ -1,0 +1,41 @@
+# quark-linux
+
+夸克网盘的非官方 Linux 桌面客户端（Qt 6 / C++17，个人自用项目）。
+
+## 功能
+
+- 扫码登录（混合式：真 Chromium 跑官方登录 JS，界面全自绘）
+- 文件浏览 / 新建文件夹 / 重命名 / 删除 / 搜索
+- 上传（秒传 + 分片）/ 下载（多任务队列）
+- 视频在线播放（libmpv 内嵌，多分辨率切换，云盘/本地/内封字幕）
+- 传输列表实时进度
+
+## 构建
+
+```bash
+# 依赖：Qt 6.8+（Core/Widgets/Network/WebEngineWidgets）、libcurl、libmpv+pkg-config
+cmake -B build-cli -DCMAKE_PREFIX_PATH=~/Qt/6.12.0/gcc_64
+cmake --build build-cli -j$(nproc)
+```
+
+## 运行 / 自检
+
+```bash
+./build-cli/quark-linux            # 图形界面（无登录态时进入扫码登录）
+./build-cli/quark-linux --selftest # 无头全链路自检（10 项）
+```
+
+无头验证：
+- `QUARK_SCREENSHOT=截图.png` — 启动 4s 后截主窗口退出
+- `QUARK_PLAY=文件名前缀` — 自动播放匹配视频（配合 `QUARK_PLAY_QUIT` 毫秒限时、`QUARK_MPV_VERBOSE=1` 看 mpv 日志）
+
+## 打包
+
+```bash
+scripts/make-appimage.sh   # 产出 quark-linux-<ver>-x86_64.AppImage（自包含 Qt/libcurl/libmpv/ffmpeg）
+```
+
+## 已知限制
+
+- 非官方逆向实现，接口随官方网页版变动可能失效
+- 昵称/头像来自 pan.quark.cn/account/info；多账号记忆未做
