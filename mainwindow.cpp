@@ -259,16 +259,26 @@ QWidget *MainWindow::setupTopBar()
     });
 
     m_search = new QLineEdit;
-    m_search->setPlaceholderText(u"搜索当前目录…"_s);
+    m_search->setPlaceholderText(u"搜索当前目录…（回车全局搜索）"_s);
     m_search->setClearButtonEnabled(true);
     m_search->setFixedWidth(190);
-    // 搜索过滤（文件名包含）
+    // 输入即过滤当前目录（文件名包含）
     connect(m_search, &QLineEdit::textChanged, this, [this](const QString &text) {
+        if (m_search->hasFocus() && !m_searchQuery.isEmpty())
+            return;   // 搜索结果页不做本地过滤
         for (int i = 0; i < m_model->rowCount(); ++i) {
             const QString name = m_model->index(i, FileListModel::ColName)
                                      .data(FileListModel::NameRole).toString();
             m_view->setRowHidden(i, {}, !text.isEmpty() && !name.contains(text, Qt::CaseInsensitive));
         }
+    });
+    // 回车 = 全局搜索；清空 = 退出搜索
+    connect(m_search, &QLineEdit::returnPressed, this, [this]() {
+        const QString q = m_search->text().trimmed();
+        if (!q.isEmpty()) runSearch(q);
+    });
+    connect(m_search, &QLineEdit::textEdited, this, [this](const QString &text) {
+        if (text.isEmpty() && !m_searchQuery.isEmpty()) exitSearch();
     });
 
     auto *refreshBtn = new QPushButton;
@@ -626,6 +636,7 @@ void MainWindow::logout()
 
 void MainWindow::refresh()
 {
+    m_searchQuery.clear();   // 任何目录导航都退出搜索态
     if (m_path.isEmpty()) m_path.append({u"0"_s, u"全部文件"_s});
     const QString fid = m_path.last().fid;
     m_statusLeft->setText(u"正在加载…"_s);
@@ -673,10 +684,38 @@ void MainWindow::navigateTo(const QString &fid, const QString &name)
 
 void MainWindow::goBack()
 {
+    if (!m_searchQuery.isEmpty()) { exitSearch(); return; }
     if (m_path.size() > 1) {
         m_path.removeLast();
         refresh();
     }
+}
+
+// 全局搜索：结果直接进文件列表（双击/右键操作照常，fid 都在）
+void MainWindow::runSearch(const QString &q)
+{
+    m_searchQuery = q;
+    m_statusLeft->setText(u"搜索“%1”…"_s.arg(q));
+    m_api->searchFiles(q, 1, 200, [this, q](bool ok, const QJsonArray &list,
+                                            qint64 total, const QString &err) {
+        if (m_searchQuery != q) return;   // 已退出/换了关键词
+        if (!ok) {
+            m_statusLeft->setText(u"搜索失败"_s);
+            QMessageBox::warning(this, u"搜索失败"_s, err);
+            return;
+        }
+        m_model->setFiles(list);
+        m_crumbLabel->setText(u"<span style='font-weight:600'>搜索：%1</span>（%2 项，点返回退出）"_s
+                                  .arg(q.toHtmlEscaped()).arg(list.size()));
+        m_statusLeft->setText(u"搜索“%1”：共 %2 项"_s.arg(q).arg(total));
+    });
+}
+
+void MainWindow::exitSearch()
+{
+    m_searchQuery.clear();
+    m_search->clear();
+    refresh();
 }
 
 void MainWindow::updateBreadcrumb()

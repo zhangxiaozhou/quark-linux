@@ -27,6 +27,7 @@ static int runSelfTest(int argc, char *argv[])
     QCoreApplication::setOrganizationName(u"quark-linux"_s);
     QuarkApi api;
     int passed = 0, failed = 0;
+    QString searchErr;   // 全局搜索自检的错误详情
     auto check = [&passed, &failed](const QString &name, bool ok, const QString &detail = {}) {
         qDebug().noquote() << (ok ? u"✅ PASS"_s : u"❌ FAIL"_s) << name << (detail.isEmpty() ? QString() : u" — "_s + detail);
         ok ? ++passed : ++failed;
@@ -53,6 +54,16 @@ static int runSelfTest(int argc, char *argv[])
         for (const auto &v : list)
             if (v.toObject().value(u"dir"_s).toBool())
                 folderFid = v.toObject().value(u"fid"_s).toString();
+    }
+    // 全局搜索（跨目录）
+    {
+        QEventLoop loop;
+        bool ok = false;
+        api.searchFiles(u"selftest"_s, 1, 20, [&](bool o, const QJsonArray &, qint64, const QString &e) {
+            ok = o; searchErr = e; loop.quit();
+        });
+        loop.exec();
+        check(u"全局搜索"_s, ok, searchErr);
     }
     // member
     {

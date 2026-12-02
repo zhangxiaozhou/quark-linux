@@ -67,6 +67,10 @@ public:
     void fetchFileList(const QString &pdirFid,
                        std::function<void(bool ok, const QJsonArray &list, const QString &err)> cb,
                        const QString &sort = QStringLiteral("file_type:asc,file_name:asc"));
+    // 全局搜索（跨目录）：body {q, _page, _size}；结果结构与 file/sort 一致
+    void searchFiles(const QString &query, int page, int size,
+                     std::function<void(bool ok, const QJsonArray &list,
+                                        qint64 total, const QString &err)> cb);
     // 跨目录移动 / 复制（异步任务，返回 task_id 供 fetchTask 轮询）
     void moveFiles(const QStringList &fids, const QString &toPdirFid, Callback cb);
     void copyFiles(const QStringList &fids, const QString &toPdirFid, Callback cb);

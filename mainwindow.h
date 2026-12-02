@@ -35,6 +35,8 @@ protected:
 
 private slots:
     void refresh();
+    void runSearch(const QString &q);    // 全局搜索（跨目录），结果进文件列表
+    void exitSearch();                   // 退回正常目录浏览
     void navigateTo(const QString &fid, const QString &name);
     void goBack();
     void onActivated(const QModelIndex &idx);
@@ -106,4 +108,5 @@ private:
     QLabel *m_capacityLabel = nullptr;   // 已用 / 总量
     QString m_accountName;               // 昵称（account/info），空则显示"账号"
     QString m_sort = QStringLiteral("file_type:asc,file_name:asc");   // 服务端排序参数
+    QString m_searchQuery;               // 非空 = 正在展示全局搜索结果
 };

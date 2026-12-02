@@ -343,6 +343,21 @@ void QuarkApi::pollQrStatus(const QString &token,
 
 // ---------------------------------------------------------------- 网盘
 
+void QuarkApi::searchFiles(const QString &query, int page, int size,
+                           std::function<void(bool, const QJsonArray &, qint64, const QString &)> cb)
+{
+    QUrlQuery q;
+    q.addQueryItem(u"q"_s, query);
+    q.addQueryItem(u"_page"_s, QString::number(page));
+    q.addQueryItem(u"_size"_s, QString::number(size));
+    send(DriveHost, u"/1/clouddrive/file/search"_s, q, {},
+         [cb](const ApiResult &r) {
+             if (!r.ok) { cb(false, {}, 0, r.error); return; }
+             cb(true, r.data.value(u"list"_s).toArray(),
+                qint64(r.data.value(u"_total"_s).toDouble()), QString());
+         });
+}
+
 void QuarkApi::fetchMember(Callback cb)
 {
     QUrlQuery q;
