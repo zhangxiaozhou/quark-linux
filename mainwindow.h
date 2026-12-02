@@ -73,6 +73,7 @@ private:
     void downloadEntries(const QList<QJsonObject> &entries);
     void playEntry(const QJsonObject &o);
     void playAudioEntry(const QJsonObject &o);   // 音频：原始直链进播放器
+    void openImageViewer(const QJsonObject &start);   // 图片查看器（同目录多图切换）
     void waitTaskThenRefresh(const QString &taskId, const QString &what);
     void moveCopySelected(bool move);   // 移动/复制选中项到别的目录（DirPickDialog 选目标）
     void refreshTransferView();

@@ -436,9 +436,16 @@ void QuarkApi::downloadToFile(const QString &fid, const QString &filePath,
     });
 }
 
-void QuarkApi::downloadImage(const QUrl &url, std::function<void(const QImage &)> cb)
+void QuarkApi::downloadImage(const QString &url, std::function<void(const QImage &)> cb)
 {
-    m_http.get(url, browserHeaders(false), [cb](const HttpResult &r) {
+    // 下载直链 CDN 校验登录 Cookie（同视频/缩略图 CDN），必须带上
+    CurlHttp::Headers hdrs;
+    hdrs << qMakePair(QByteArray("User-Agent"), m_userAgent.toUtf8())
+      << qMakePair(QByteArray("Cookie"), cookieHeader().toUtf8())
+      << qMakePair(QByteArray("Referer"), QByteArray("https://pan.quark.cn/"));
+    m_http.getRaw(url, hdrs, [cb](const HttpResult &r) {
+        qWarning() << "[dlimg] status:" << r.status << "bytes:" << r.body.size()
+                   << "err:" << r.error;
         QImage img;
         if (r.status == 200)
             img.loadFromData(r.body);

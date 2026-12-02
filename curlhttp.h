@@ -34,6 +34,9 @@ public:
     ~CurlHttp() override;
 
     void get(const QUrl &url, const Headers &headers, DoneCb cb);
+    // 原始 URL 版本：quark 直链含签名参数，过 QUrl::toString() 会被二次编码破坏，
+    // 必须用 fromEncoded 保留原始百分号编码
+    void getRaw(const QString &rawUrl, const Headers &headers, DoneCb cb);
     void post(const QUrl &url, const Headers &headers, const QByteArray &body, DoneCb cb);
     // 流式下载到文件（支持进度、可取消）
     void getToFile(const QString &rawUrl, const Headers &headers, const QString &filePath,

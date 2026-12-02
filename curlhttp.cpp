@@ -106,6 +106,30 @@ void CurlHttp::get(const QUrl &url, const Headers &headers, DoneCb cb)
         curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &status);
         r.status = int(status);
         for (const QByteArray &h : r.rawHeaders) {
+            const int idx = h.indexOf(':');            if (idx > 0 && h.left(idx).compare("ETag", Qt::CaseInsensitive) == 0)
+                r.etag = h.mid(idx + 1).trimmed();
+        }
+        curl_slist_free_all(sl);
+        curl_easy_cleanup(c);
+        return r;
+    }, std::move(cb));
+}
+
+void CurlHttp::getRaw(const QString &rawUrl, const Headers &headers, DoneCb cb)
+{
+    dispatch(this, [rawUrl, headers]() {
+        HttpResult r;
+        CURL *c = curl_easy_init();
+        curl_slist *sl = makeSlist(headers);
+        applyCommon(c, rawUrl.toUtf8(), sl, &r.rawHeaders);
+        curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, writeBody);
+        curl_easy_setopt(c, CURLOPT_WRITEDATA, &r.body);
+        const CURLcode rc = curl_easy_perform(c);
+        if (rc != CURLE_OK) r.error = QString::fromUtf8(curl_easy_strerror(rc));
+        long status = 0;
+        curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &status);
+        r.status = int(status);
+        for (const QByteArray &h : r.rawHeaders) {
             const int idx = h.indexOf(':');
             if (idx > 0 && h.left(idx).compare("ETag", Qt::CaseInsensitive) == 0)
                 r.etag = h.mid(idx + 1).trimmed();

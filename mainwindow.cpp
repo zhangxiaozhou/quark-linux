@@ -3,6 +3,7 @@
 
 #include "filelistmodel.h"
 #include "dirpickdialog.h"
+#include "imageviewerdialog.h"
 #include "playerwindow.h"
 #include "quarkapi.h"
 #include "transfermanager.h"
@@ -208,7 +209,7 @@ QWidget *MainWindow::setupSidebar()
             updateAccountBtn();
         }
         if (avatarUrl.isEmpty()) return;
-        m_api->downloadImage(QUrl(avatarUrl), [this](const QImage &im) {
+        m_api->downloadImage(avatarUrl, [this](const QImage &im) {
             if (im.isNull()) return;
             QPixmap pm = QPixmap::fromImage(im)
                              .scaled(72, 72, Qt::KeepAspectRatioByExpanding,
@@ -755,6 +756,19 @@ void MainWindow::onActivated(const QModelIndex &idx)
 }
 
 // 音频文件：转码服务不管音频，走原始文件直链播放
+// 图片文件：双击进看图器
+static bool isImageEntry(const QJsonObject &o)
+{
+    if (o.value(u"dir"_s).toBool()) return false;
+    if (o.value(u"format_type"_s).toString().startsWith(u"image"_s)) return true;
+    static const QStringList exts = {u".jpg"_s, u".jpeg"_s, u".png"_s, u".gif"_s, u".bmp"_s,
+                                     u".webp"_s, u".heic"_s};
+    const QString name = o.value(u"file_name"_s).toString();
+    for (const QString &e : exts)
+        if (name.endsWith(e, Qt::CaseInsensitive)) return true;
+    return false;
+}
+
 static bool isAudioEntry(const QJsonObject &o)
 {
     if (o.value(u"dir"_s).toBool()) return false;
@@ -777,8 +791,28 @@ void MainWindow::openEntry(const QJsonObject &o)
         playEntry(o);
     else if (isAudioEntry(o))
         playAudioEntry(o);
+    else if (isImageEntry(o))
+        openImageViewer(o);
     else
         downloadEntries({o});
+}
+
+// 图片查看器：收集当前列表的全部图片，双击项为起始
+void MainWindow::openImageViewer(const QJsonObject &start)
+{
+    QList<ImageEntry> entries;
+    int pos = 0;
+    for (int i = 0; i < m_model->rowCount(); ++i) {
+        const QJsonObject f = m_model->at(i);
+        if (f.value(u"dir"_s).toBool() || !isImageEntry(f)) continue;
+        if (f.value(u"fid"_s).toString() == start.value(u"fid"_s).toString())
+            pos = entries.size();
+        entries.append({f.value(u"fid"_s).toString(), f.value(u"file_name"_s).toString()});
+    }
+    if (entries.isEmpty()) return;
+    auto *viewer = new ImageViewerDialog(m_api, entries, pos, this);
+    viewer->setAttribute(Qt::WA_DeleteOnClose);
+    viewer->show();
 }
 
 void MainWindow::onContextMenu(const QPoint &pos)

@@ -79,8 +79,9 @@ public:
     // 下载文件到本地路径（取直链后流式落盘；字幕等小文件用，不走传输列表）
     void downloadToFile(const QString &fid, const QString &filePath,
                         std::function<void(bool ok, const QString &err)> cb);
-    // 直接下载图片 URL（头像等公开资源，不走网盘 fid 直链）
-    void downloadImage(const QUrl &url, std::function<void(const QImage &)> cb);
+    // 直接下载图片 URL（缩略图/头像/看图器）。**必须传原始 QString**：
+    // 过 QUrl::toString() 会二次编码破坏 quark 直链的签名参数
+    void downloadImage(const QString &url, std::function<void(const QImage &)> cb);
     // 缩略图：/file/{video/,}thumbnail → 302 CDN（webp/png），需登录 Cookie 跟随
     // kind: "video" 走 video/thumbnail，"image" 走 thumbnail
     void fetchThumbnail(const QString &fid, const QString &kind,
