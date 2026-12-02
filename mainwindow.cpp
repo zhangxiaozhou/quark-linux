@@ -72,6 +72,11 @@ MainWindow::MainWindow(QuarkApi *api, QWidget *parent)
         qApp->exit(1000);   // main.cpp 里以 1000 退出码重启登录流程
     });
     refresh();
+    // 无头回收站自检：QUARK_OPEN_RECYCLE=1 → 启动直接进回收站页（配合 QUARK_SCREENSHOT）
+    if (qEnvironmentVariableIsSet("QUARK_OPEN_RECYCLE")) {
+        m_stack->setCurrentIndex(2);
+        refreshRecycle();
+    }
 }
 
 void MainWindow::setupUi()
@@ -416,6 +421,8 @@ void MainWindow::setupRecyclePage()
     m_recycleView->setHeaderLabels({u"文件"_s, u"大小"_s, u"删除时间"_s, u"剩余天数"_s});
     m_recycleView->setRootIsDecorated(false);
     m_recycleView->setSelectionMode(QAbstractItemView::ExtendedSelection);
+    m_recycleView->setSelectionBehavior(QAbstractItemView::SelectRows);   // 整行选中
+    m_recycleView->setContextMenuPolicy(Qt::CustomContextMenu);          // 右键菜单
     m_recycleView->header()->setStretchLastSection(false);
     m_recycleView->header()->setSectionResizeMode(0, QHeaderView::Stretch);
     m_recycleView->setAlternatingRowColors(true);
@@ -431,19 +438,23 @@ void MainWindow::setupRecyclePage()
             ids << it->data(0, Qt::UserRole).toString();
         return ids;
     };
-    connect(refreshBtn, &QPushButton::clicked, this, &MainWindow::refreshRecycle);
-    connect(restoreBtn, &QPushButton::clicked, this, [this, selectedRecords]() {
-        const QStringList ids = selectedRecords();
-        if (ids.isEmpty()) return;
+    // 恢复/删除共用逻辑：按钮与右键菜单走同一条路；未选中时给提示而非静默返回
+    auto recoverIds = [this](const QStringList &ids) {
+        if (ids.isEmpty()) {
+            statusBar()->showMessage(u"请先选中要恢复的条目"_s, 3000);
+            return;
+        }
         m_api->recycleRecover(ids, [this](const ApiResult &r) {
             if (!r.ok) { QMessageBox::warning(this, u"恢复失败"_s, r.error); return; }
             waitTaskThenRefresh(r.data.value(u"task_id"_s).toString(), u"恢复"_s);
             refreshRecycle();
         });
-    });
-    connect(removeBtn, &QPushButton::clicked, this, [this, selectedRecords]() {
-        const QStringList ids = selectedRecords();
-        if (ids.isEmpty()) return;
+    };
+    auto removeIds = [this](const QStringList &ids) {
+        if (ids.isEmpty()) {
+            statusBar()->showMessage(u"请先选中要删除的条目"_s, 3000);
+            return;
+        }
         if (QMessageBox::question(this, u"彻底删除"_s,
                                   u"彻底删除 %1 项？此操作不可恢复！"_s.arg(ids.size()))
             != QMessageBox::Yes)
@@ -452,6 +463,28 @@ void MainWindow::setupRecyclePage()
             if (!r.ok) { QMessageBox::warning(this, u"删除失败"_s, r.error); return; }
             refreshRecycle();
         });
+    };
+    connect(refreshBtn, &QPushButton::clicked, this, &MainWindow::refreshRecycle);
+    connect(restoreBtn, &QPushButton::clicked, this,
+            [this, selectedRecords, recoverIds]() { recoverIds(selectedRecords()); });
+    connect(removeBtn, &QPushButton::clicked, this,
+            [this, selectedRecords, removeIds]() { removeIds(selectedRecords()); });
+    // 右键菜单：恢复 / 彻底删除（右键未选中的行时先选中它）
+    connect(m_recycleView, &QTreeWidget::customContextMenuRequested, this,
+            [this, selectedRecords, recoverIds, removeIds](const QPoint &pos) {
+        QTreeWidgetItem *it = m_recycleView->itemAt(pos);
+        if (!it) return;
+        if (!it->isSelected()) {
+            m_recycleView->clearSelection();
+            it->setSelected(true);
+        }
+        const QStringList ids = selectedRecords();
+        QMenu menu(this);
+        connect(menu.addAction(u"恢复"_s), &QAction::triggered, this,
+                [recoverIds, ids]() { recoverIds(ids); });
+        connect(menu.addAction(u"彻底删除"_s), &QAction::triggered, this,
+                [removeIds, ids]() { removeIds(ids); });
+        menu.exec(m_recycleView->viewport()->mapToGlobal(pos));
     });
     connect(cleanBtn, &QPushButton::clicked, this, [this]() {
         if (m_recycleView->topLevelItemCount() == 0) return;
@@ -474,17 +507,24 @@ void MainWindow::refreshRecycle()
     m_recycleInfo->setText(u"加载中…"_s);
     m_api->fetchRecycleList(1, 200, [this](bool ok, const QJsonArray &list,
                                            qint64 total, const QString &err) {
-        m_recycleView->clear();
         if (!ok) {
-            m_recycleInfo->setText(u"加载失败："_s + err);
+            // 加载失败保留旧列表（清空会让用户误以为条目被删光）
+            m_recycleInfo->setText(u"加载失败："_s + err + u"（显示上次内容）"_s);
             return;
         }
+        m_recycleView->clear();
         const qint64 now = QDateTime::currentMSecsSinceEpoch();
         for (const auto &v : list) {
             const QJsonObject f = v.toObject();
             auto *it = new QTreeWidgetItem(m_recycleView);
+            // 回收站列表无 dir 字段；其 file_type 语义：0=目录 1=文件（与直觉相反，实测）
+            const bool isDir = f.contains(u"dir"_s)
+                ? f.value(u"dir"_s).toBool()
+                : f.value(u"file_type"_s).toInt() == 0;
+            it->setIcon(0, style()->standardIcon(isDir ? QStyle::SP_DirIcon
+                                                       : QStyle::SP_FileIcon));
             it->setText(0, f.value(u"file_name"_s).toString());
-            it->setText(1, f.value(u"dir"_s).toBool() ? u"—"_s
+            it->setText(1, isDir ? u"—"_s
                         : FileListModel::formatSize(qint64(f.value(u"size"_s).toDouble())));
             // move_recycle_at：进站时间（ms）
             const qint64 at = qint64(f.value(u"move_recycle_at"_s).toDouble());
