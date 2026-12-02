@@ -137,6 +137,7 @@ void MainWindow::setupUi()
     m_stack = new QStackedWidget;
     setupFilePage();
     setupTransferPage();
+    setupRecyclePage();
     vlay->addWidget(m_stack, 1);
 
     lay->addWidget(content, 1);
@@ -162,19 +163,23 @@ QWidget *MainWindow::setupSidebar()
     lay->addWidget(logo);
     lay->addSpacing(10);
 
-    // 导航：文件 / 传输（互斥，切页面栈）
+    // 导航：文件 / 传输 / 回收站（互斥，切页面栈）
     m_navFiles = new QPushButton(u"文件"_s);
     m_navTransfers = new QPushButton(u"传输"_s);
+    auto *navRecycle = new QPushButton(u"回收站"_s);
     auto *group = new QButtonGroup(this);
     group->setExclusive(true);
     group->addButton(m_navFiles, 0);
     group->addButton(m_navTransfers, 1);
+    group->addButton(navRecycle, 2);
     connect(group, &QButtonGroup::idClicked, this, [this](int id) {
         m_stack->setCurrentIndex(id);
+        if (id == 2) refreshRecycle();   // 进页即刷新
     });
     m_navFiles->setChecked(true);
     lay->addWidget(m_navFiles);
     lay->addWidget(m_navTransfers);
+    lay->addWidget(navRecycle);
 
     lay->addStretch(1);
 
@@ -362,6 +367,123 @@ void MainWindow::setupFilePage()
     auto *del = new QShortcut(QKeySequence(Qt::Key_Delete), m_view);
     connect(del, &QShortcut::activated, this, &MainWindow::doDelete);
     m_stack->addWidget(m_view);
+}
+
+// ---------------------------------------------------------------- 回收站
+
+void MainWindow::setupRecyclePage()
+{
+    auto *page = new QWidget;
+    auto *lay = new QVBoxLayout(page);
+    lay->setContentsMargins(0, 0, 0, 0);
+    lay->setSpacing(8);
+
+    auto *top = new QHBoxLayout;
+    m_recycleInfo = new QLabel(u"回收站"_s);
+    m_recycleInfo->setStyleSheet(u"color:#6B7280;"_s);
+    auto *restoreBtn = new QPushButton(u"恢复"_s);
+    restoreBtn->setObjectName(u"toolBtn"_s);
+    auto *removeBtn = new QPushButton(u"彻底删除"_s);
+    removeBtn->setObjectName(u"toolBtn"_s);
+    auto *cleanBtn = new QPushButton(u"清空回收站"_s);
+    cleanBtn->setObjectName(u"toolBtn"_s);
+    auto *refreshBtn = new QPushButton;
+    refreshBtn->setObjectName(u"iconBtn"_s);
+    refreshBtn->setIcon(style()->standardIcon(QStyle::SP_BrowserReload));
+    refreshBtn->setToolTip(u"刷新"_s);
+    refreshBtn->setFlat(true);
+    top->addWidget(m_recycleInfo);
+    top->addStretch(1);
+    top->addWidget(refreshBtn);
+    top->addWidget(restoreBtn);
+    top->addWidget(removeBtn);
+    top->addWidget(cleanBtn);
+
+    m_recycleView = new QTreeWidget;
+    m_recycleView->setHeaderLabels({u"文件"_s, u"大小"_s, u"删除时间"_s, u"剩余天数"_s});
+    m_recycleView->setRootIsDecorated(false);
+    m_recycleView->setSelectionMode(QAbstractItemView::ExtendedSelection);
+    m_recycleView->header()->setStretchLastSection(false);
+    m_recycleView->header()->setSectionResizeMode(0, QHeaderView::Stretch);
+    m_recycleView->setAlternatingRowColors(true);
+
+    lay->addLayout(top);
+    lay->addWidget(m_recycleView, 1);
+    m_stack->addWidget(page);
+
+    // 选中行 → record_id 列表（存 QTreeWidgetItem::data(0, Qt::UserRole)）
+    auto selectedRecords = [this]() {
+        QStringList ids;
+        for (QTreeWidgetItem *it : m_recycleView->selectedItems())
+            ids << it->data(0, Qt::UserRole).toString();
+        return ids;
+    };
+    connect(refreshBtn, &QPushButton::clicked, this, &MainWindow::refreshRecycle);
+    connect(restoreBtn, &QPushButton::clicked, this, [this, selectedRecords]() {
+        const QStringList ids = selectedRecords();
+        if (ids.isEmpty()) return;
+        m_api->recycleRecover(ids, [this](const ApiResult &r) {
+            if (!r.ok) { QMessageBox::warning(this, u"恢复失败"_s, r.error); return; }
+            waitTaskThenRefresh(r.data.value(u"task_id"_s).toString(), u"恢复"_s);
+            refreshRecycle();
+        });
+    });
+    connect(removeBtn, &QPushButton::clicked, this, [this, selectedRecords]() {
+        const QStringList ids = selectedRecords();
+        if (ids.isEmpty()) return;
+        if (QMessageBox::question(this, u"彻底删除"_s,
+                                  u"彻底删除 %1 项？此操作不可恢复！"_s.arg(ids.size()))
+            != QMessageBox::Yes)
+            return;
+        m_api->recycleRemove(ids, [this](const ApiResult &r) {
+            if (!r.ok) { QMessageBox::warning(this, u"删除失败"_s, r.error); return; }
+            refreshRecycle();
+        });
+    });
+    connect(cleanBtn, &QPushButton::clicked, this, [this]() {
+        if (m_recycleView->topLevelItemCount() == 0) return;
+        if (QMessageBox::question(this, u"清空回收站"_s,
+                                  u"清空回收站将彻底删除全部文件，不可恢复。确定？"_s)
+            != QMessageBox::Yes)
+            return;
+        QStringList ids;
+        for (int i = 0; i < m_recycleView->topLevelItemCount(); ++i)
+            ids << m_recycleView->topLevelItem(i)->data(0, Qt::UserRole).toString();
+        m_api->recycleRemove(ids, [this](const ApiResult &r) {
+            if (!r.ok) { QMessageBox::warning(this, u"清空失败"_s, r.error); return; }
+            refreshRecycle();
+        });
+    });
+}
+
+void MainWindow::refreshRecycle()
+{
+    m_recycleInfo->setText(u"加载中…"_s);
+    m_api->fetchRecycleList(1, 200, [this](bool ok, const QJsonArray &list,
+                                           qint64 total, const QString &err) {
+        m_recycleView->clear();
+        if (!ok) {
+            m_recycleInfo->setText(u"加载失败："_s + err);
+            return;
+        }
+        const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        for (const auto &v : list) {
+            const QJsonObject f = v.toObject();
+            auto *it = new QTreeWidgetItem(m_recycleView);
+            it->setText(0, f.value(u"file_name"_s).toString());
+            it->setText(1, f.value(u"dir"_s).toBool() ? u"—"_s
+                        : FileListModel::formatSize(qint64(f.value(u"size"_s).toDouble())));
+            // move_recycle_at：进站时间（ms）
+            const qint64 at = qint64(f.value(u"move_recycle_at"_s).toDouble());
+            it->setText(2, at > 0 ? QDateTime::fromMSecsSinceEpoch(at).toString(u"MM-dd hh:mm"_s)
+                                  : u"—"_s);
+            // 普通文件 10 天后进深度回收（member.deep_recycle_stat.recycle_normal_serve_days）
+            const qint64 days = at > 0 ? 10 - (now - at) / 86400000 : -1;
+            it->setText(3, days >= 0 ? u"%1 天"_s.arg(days) : u"—"_s);
+            it->setData(0, Qt::UserRole, f.value(u"record_id"_s).toString());
+        }
+        m_recycleInfo->setText(u"共 %1 项 · 普通文件保留 10 天"_s.arg(list.size()));
+    });
 }
 
 void MainWindow::setupTransferPage()

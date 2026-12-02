@@ -58,6 +58,8 @@ private:
     QWidget *setupTopBar();
     void setupFilePage();
     void setupTransferPage();
+    void setupRecyclePage();             // 回收站页：列表/恢复/彻底删除/清空
+    void refreshRecycle();               // 拉取回收站列表
     void updateBreadcrumb();
     void updateAccountArea(const QJsonObject &member);
     void updateAccountBtn();          // 账号按钮：昵称(缩写)+展开箭头
@@ -89,6 +91,8 @@ private:
     QLabel *m_statusLeft = nullptr;
     QStackedWidget *m_stack = nullptr;
     QTreeWidget *m_transferView = nullptr;
+    QTreeWidget *m_recycleView = nullptr;    // 回收站列表（record_id 存 UserRole）
+    QLabel *m_recycleInfo = nullptr;         // "N 个文件 · X 天后自动清除"
     QString m_downloadDir;
     bool m_autoPlayDone = false;         // QUARK_PLAY 无头自检只触发一次
 

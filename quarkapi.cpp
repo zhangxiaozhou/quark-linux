@@ -488,6 +488,46 @@ void QuarkApi::copyFiles(const QStringList &fids, const QString &toPdirFid, Call
          std::move(cb));
 }
 
+// ---------------------------------------------------------------- 回收站
+
+void QuarkApi::fetchRecycleList(int page, int size,
+                                std::function<void(bool, const QJsonArray &, qint64, const QString &)> cb)
+{
+    QUrlQuery q;
+    q.addQueryItem(u"_page"_s, QString::number(page));
+    q.addQueryItem(u"_size"_s, QString::number(size));
+    q.addQueryItem(u"_fetch_total"_s, u"1"_s);
+    send(DriveHost, u"/1/clouddrive/file/recycle/list"_s, q, {},
+         [cb](const ApiResult &r) {
+             if (!r.ok) { cb(false, {}, 0, r.error); return; }
+             cb(true, r.data.value(u"list"_s).toArray(),
+                qint64(r.data.value(u"total"_s).toDouble()), QString());
+         });
+}
+
+// recover/remove 同构：select_mode=1 按列表；实测端点存在（假 id 返回参数错误而非 404）
+void QuarkApi::recycleRecover(const QStringList &recordIds, Callback cb)
+{
+    QJsonArray arr;
+    for (const QString &r : recordIds) arr.append(r);
+    send(DriveHost, u"/1/clouddrive/file/recycle/recover"_s, {},
+         QJsonObject{{u"select_mode"_s, 1},
+                     {u"filelist"_s, arr},
+                     {u"exclude_fids"_s, QJsonArray()}},
+         std::move(cb));
+}
+
+void QuarkApi::recycleRemove(const QStringList &recordIds, Callback cb)
+{
+    QJsonArray arr;
+    for (const QString &r : recordIds) arr.append(r);
+    send(DriveHost, u"/1/clouddrive/file/recycle/remove"_s, {},
+         QJsonObject{{u"select_mode"_s, 1},
+                     {u"filelist"_s, arr},
+                     {u"exclude_fids"_s, QJsonArray()}},
+         std::move(cb));
+}
+
 void QuarkApi::fetchPlayInfo(const QString &fid,
                              std::function<void(bool, const QJsonObject &, const QString &)> cb)
 {

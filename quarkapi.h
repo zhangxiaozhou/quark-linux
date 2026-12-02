@@ -81,6 +81,14 @@ public:
     void renameFile(const QString &fid, const QString &newName, Callback cb);
     void deleteFiles(const QStringList &fids, Callback cb);       // 异步任务
     void fetchTask(const QString &taskId, Callback cb);
+    // ---- 回收站 ----
+    // 列表：data.list 每项含 record_id/fid/file_name/size/move_recycle_at 等
+    void fetchRecycleList(int page, int size,
+                          std::function<void(bool ok, const QJsonArray &list,
+                                             qint64 total, const QString &err)> cb);
+    // 恢复到原位置 / 彻底删除（均按 record_id，异步任务）
+    void recycleRecover(const QStringList &recordIds, Callback cb);
+    void recycleRemove(const QStringList &recordIds, Callback cb);
     void fetchPlayInfo(const QString &fid,
                        std::function<void(bool ok, const QJsonObject &playData, const QString &err)> cb);
 
