@@ -299,7 +299,8 @@ static int runRecycleProbe(int argc, char **argv)
         for (const auto &v : lc) {
             const QString nm = v.toObject().value(u"file_name"_s).toString();
             qWarning() << "PROBE sandbox entry:" << nm;
-            const bool scratch = nm.startsWith(u"qprobe-"_s) || nm.startsWith(u"quark-selftest"_s)
+            const bool scratch = nm.startsWith(u"qprobe-"_s) || nm.startsWith(u"qshare-"_s) || nm.startsWith(u"qfolder-probe-"_s)
+                              || nm.startsWith(u"quark-selftest"_s)
                               || nm.startsWith(u"selftest-"_s) || nm.endsWith(u"-改名"_s)
                               || QRegularExpression(u"^[0-9a-f]{32}-"_s).match(nm).hasMatch();
             if (!scratch) { qWarning() << "PROBE sandbox reject non-scratch"; return false; }
@@ -323,50 +324,60 @@ static int runRecycleProbe(int argc, char **argv)
         }
         return !rid1.isEmpty() && !rid2.isEmpty();
     };
-    // 关键假设：select_mode=1 = 全选减 exclude_fids（fid）；exclude 空/类型错=全选=误删根因
-    auto testOp = [&](const QString &kind) -> int {
-        for (int bi = 0; bi < 3; ++bi) {
-            QString n1, n2, rid1, rid2, fid1, fid2;
-            if (!makeSandbox(n1, n2, rid1, rid2, fid1, fid2)) {
-                qWarning() << "PROBE" << kind << "sandbox unavailable"; return -1;
-            }
-            QJsonObject body;
-            if (bi == 0)
-                body = QJsonObject{{u"select_mode"_s, 0}, {u"filelist"_s, QJsonArray{fid1}}};
-            else if (bi == 1)
-                body = QJsonObject{{u"select_mode"_s, 0}, {u"filelist"_s, QJsonArray{rid1}}};
-            else
-                body = QJsonObject{{u"select_mode"_s, 0}, {u"fid_list"_s, QJsonArray{fid1}}};
-            QEventLoop l; bool ok = false; QString tid;
-            api.recycleOpBody(kind, body, [&](const ApiResult &r) {
-                ok = r.ok; tid = r.data.value(u"task_id"_s).toString(); l.quit();
-            });
-            l.exec();
-            if (!ok) { qWarning() << "PROBE" << kind << "body" << bi << "op failed"; continue; }
-            pollTask(tid);
-            QJsonArray lr; stableRec(lr);
-            bool g1 = true, g2 = true;
-            for (const auto &v : lr) {
-                const QString nm = v.toObject().value(u"file_name"_s).toString();
-                if (nm == n1) g1 = false;
-                if (nm == n2) g2 = false;
-            }
-            qWarning() << "PROBE" << kind << "body" << bi
-                       << "left=" << lr.size() << "g1=" << g1 << "g2=" << g2;
-            if (lr.size() == 1 && g1 && !g2) return bi;
-        }
-        return -1;
+    // 官方源码语义回归：select_mode=2+record_list=按选中（record_id），1=全选。
+    // 流程：recover 选中 scratch1 → 应只回根目录 scratch1、scratch2 留在回收站；
+    //       再删回 scratch1 → remove 选中 → 应只永久消失 scratch1。
+    // 每步守卫旁条目（scratch2）不受影响——防再犯"单删变全删"。
+    auto bodyOp = [&](std::function<void(QuarkApi::Callback)> fn) {
+        QEventLoop l; bool ok = false; QString tid;
+        fn([&](const ApiResult &r) { ok = r.ok; tid = r.data.value(u"task_id"_s).toString(); l.quit(); });
+        l.exec();
+        if (!ok) { qWarning() << "PROBE op request failed"; return false; }
+        pollTask(tid);
+        return true;
     };
-    const int recShape = testOp(u"recover"_s);
-    const int remShape = testOp(u"remove"_s);
-    qWarning() << "PROBE DONE recoverShape=" << recShape << "removeShape=" << remShape;
-    if (remShape >= 0) {
-        // 沙箱清场：remove mode1=全选（仅沙箱内安全）
-        rawOp(u"remove"_s, 1, {}, {});
+    auto inRoot = [&](const QString &name) {
+        QEventLoop l; bool found = false;
+        api.fetchFileList(u"0"_s, [&](bool, const QJsonArray &lst, const QString &) {
+            for (const auto &v : lst)
+                if (v.toObject().value(u"file_name"_s).toString() == name) found = true;
+            l.quit();
+        });
+        l.exec(); return found;
+    };
+    auto gone = [&](const QJsonArray &a, const QString &name) {
+        for (const auto &v : a)
+            if (v.toObject().value(u"file_name"_s).toString() == name) return false;
+        return true;
+    };
+    QString n1, n2, rid1, rid2, fid1, fid2;
+    if (!makeSandbox(n1, n2, rid1, rid2, fid1, fid2)) {
+        qWarning() << "PROBE sandbox unavailable"; return 1;
     }
+    // 1) 恢复选中
+    const bool recReq = bodyOp([&](QuarkApi::Callback cb) { api.recycleRecover({rid1}, cb); });
+    QJsonArray lr; stableRec(lr);
+    const bool recOk = recReq && lr.size() == 1 && gone(lr, n1) && !gone(lr, n2) && inRoot(n1);
+    qWarning() << "PROBE recover-selective ok=" << recOk << "left=" << lr.size();
+    // 2) 删回 scratch1，取新 record_id（重删后可能变）
+    delFids({fid1});
+    QJsonArray l2; stableRec(l2);
+    QString rid1b;
+    for (const auto &v : l2)
+        if (v.toObject().value(u"file_name"_s).toString() == n1)
+            rid1b = v.toObject().value(u"record_id"_s).toString();
+    // 3) 彻底删除选中
+    const bool remReq = !rid1b.isEmpty() &&
+                        bodyOp([&](QuarkApi::Callback cb) { api.recycleRemove({rid1b}, cb); });
+    QJsonArray lr2; stableRec(lr2);
+    const bool remOk = remReq && lr2.size() == 1 && gone(lr2, n1) && !gone(lr2, n2) && !inRoot(n1);
+    qWarning() << "PROBE remove-selective ok=" << remOk << "left=" << lr2.size();
+    // 沙箱清场：按选中删 scratch2
+    if (!rid2.isEmpty())
+        bodyOp([&](QuarkApi::Callback cb) { api.recycleRemove({rid2}, cb); });
     QJsonArray le; stableRec(le);
-    qWarning() << "PROBE finalRecycleN=" << le.size();
-    return 0;
+    qWarning() << "PROBE DONE recOk=" << recOk << "remOk=" << remOk << "finalRecycleN=" << le.size();
+    return (recOk && remOk) ? 0 : 1;
 }
 
 // 文件夹下载回归（--folder-probe）：建 scratch 目录+传小文件→downloadFolderTo→校验本地→清理
@@ -551,7 +562,8 @@ static int runRecycleClean(int argc, char **argv)
     if (!api.loadSession()) { qWarning() << "CLEAN no session"; return 1; }
     auto wait = [](int ms) { QEventLoop l; QTimer::singleShot(ms, &l, &QEventLoop::quit); l.exec(); };
     auto isScratch = [](const QString &nm) {
-        return nm.startsWith(u"qprobe-"_s) || nm.startsWith(u"quark-selftest"_s)
+        return nm.startsWith(u"qprobe-"_s) || nm.startsWith(u"qshare-"_s) || nm.startsWith(u"qfolder-probe-"_s)
+            || nm.startsWith(u"quark-selftest"_s)
             || nm.startsWith(u"selftest-"_s) || nm.endsWith(u"-改名"_s)
             || QRegularExpression(u"^[0-9a-f]{32}-"_s).match(nm).hasMatch();
     };

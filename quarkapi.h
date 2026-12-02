@@ -96,11 +96,13 @@ public:
                           std::function<void(bool ok, const QJsonArray &list,
                                              qint64 total, const QString &err)> cb);
     // 恢复到原位置 / 彻底删除（异步任务）。
-    // ⚠ 实测语义：select_mode=0 按列表、1=全选；**filelist 装 fid 不是 record_id**
-    // （record_id 只用于列表展示/选中映射）。曾误用 mode=1 导致单删变全删！
-    // excludeFids 传其余条目 fid 做双保险（按列表语义下与选中无交集，无副作用）
-    void recycleRecover(const QStringList &fids, const QStringList &excludeFids, Callback cb);
-    void recycleRemove(const QStringList &fids, const QStringList &excludeFids, Callback cb);
+    // 语义经官方客户端 7.5.5.832 app.asar 源码证明：
+    //   select_mode=2 + record_list=[record_id…] = 按选中（**record_id 不是 fid**）
+    //   select_mode=1 = 全部（清空）；recover 另带 lock_concurr_op=1
+    // 历史坑：曾猜 filelist+mode1 致单删变全删；filelist 形状服务端 400
+    void recycleRecover(const QStringList &recordIds, Callback cb);
+    void recycleRemove(const QStringList &recordIds, Callback cb);
+    void recycleClearAll(Callback cb);   // select_mode=1 全部
     // 诊断用：自定义 select_mode 的回收站操作（--recycle-probe 语义实测）
     void recycleOpRaw(const QString &op, int selectMode, const QStringList &filelist,
                       const QStringList &exclude, Callback cb);

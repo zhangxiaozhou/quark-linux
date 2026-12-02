@@ -569,16 +569,31 @@ void QuarkApi::recycleOpRaw(const QString &op, int selectMode, const QStringList
          std::move(cb));
 }
 
-// 生产参数（--recycle-probe 实测）：select_mode=0 按列表、filelist 装 fid；
-// mode=1 是全选（曾误用致单删变全删）。exclude 传其余 fid 双保险
-void QuarkApi::recycleRecover(const QStringList &fids, const QStringList &excludeFids, Callback cb)
+// 生产参数（官方客户端 app.asar 源码证明 + --recycle-probe 活体回归）：
+// select_mode=2 + record_list(record_id) = 按选中；recover 带 lock_concurr_op=1
+void QuarkApi::recycleRecover(const QStringList &recordIds, Callback cb)
 {
-    recycleOpRaw(u"recover"_s, 0, fids, excludeFids, std::move(cb));
+    QJsonArray rl;
+    for (const QString &s : recordIds) rl.append(s);
+    recycleOpBody(u"recover"_s,
+                  QJsonObject{{u"select_mode"_s, 2},
+                              {u"record_list"_s, rl},
+                              {u"lock_concurr_op"_s, 1}},
+                  std::move(cb));
 }
 
-void QuarkApi::recycleRemove(const QStringList &fids, const QStringList &excludeFids, Callback cb)
+void QuarkApi::recycleRemove(const QStringList &recordIds, Callback cb)
 {
-    recycleOpRaw(u"remove"_s, 0, fids, excludeFids, std::move(cb));
+    QJsonArray rl;
+    for (const QString &s : recordIds) rl.append(s);
+    recycleOpBody(u"remove"_s,
+                  QJsonObject{{u"select_mode"_s, 2}, {u"record_list"_s, rl}},
+                  std::move(cb));
+}
+
+void QuarkApi::recycleClearAll(Callback cb)
+{
+    recycleOpBody(u"remove"_s, QJsonObject{{u"select_mode"_s, 1}}, std::move(cb));
 }
 
 // ---------------------------------------------------------------- 分享
