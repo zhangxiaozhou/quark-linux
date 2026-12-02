@@ -108,6 +108,17 @@ public:
     void recycleOpBody(const QString &op, const QJsonObject &body, Callback cb);
     void fetchPlayInfo(const QString &fid,
                        std::function<void(bool ok, const QJsonObject &playData, const QString &err)> cb);
+    // ---- 分享 ----
+    // 创建分享：expired_type 1=永久 2=7天 3=30天 4=1天；passcode 空=自动提取码
+    void createShare(const QStringList &fids, const QString &title, int expiredType,
+                     const QString &passcode, Callback cb);
+    void myShares(int page, int size, Callback cb);
+    void cancelShare(const QStringList &shareIds, Callback cb);
+    // 他人分享：pwd_id 从链接 /s/xxxx 解析；token 换 stoken，detail 列文件，save 转存
+    void shareToken(const QString &pwdId, const QString &passcode, Callback cb);
+    void shareDetail(const QString &pwdId, const QString &stoken, int page, int size, Callback cb);
+    void shareSave(const QString &pwdId, const QString &stoken, const QStringList &fidList,
+                   const QStringList &fidTokenList, const QString &toPdirFid, Callback cb);
 
     // ---- 上传原语（TransferManager 组合调用）----
     void uploadPre(const QJsonObject &body, Callback cb);

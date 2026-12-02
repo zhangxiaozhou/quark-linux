@@ -61,6 +61,8 @@ private:
     void setupFilePage();
     void setupTransferPage();
     void setupRecyclePage();             // 回收站页：列表/恢复/彻底删除/清空
+    void setupSharePage();               // 我的分享页：列表/复制链接/取消/转存
+    void refreshShares();
     void refreshRecycle();               // 拉取回收站列表
     void updateBreadcrumb();
     void updateAccountArea(const QJsonObject &member);
@@ -96,6 +98,7 @@ private:
     QTreeWidget *m_transferView = nullptr;
     QTreeWidget *m_recycleView = nullptr;    // 回收站列表（record_id 存 UserRole）
     QLabel *m_recycleInfo = nullptr;         // "N 个文件 · X 天后自动清除"
+    QTreeWidget *m_shareView = nullptr;    // 我的分享列表
     QString m_downloadDir;
     bool m_autoPlayDone = false;         // QUARK_PLAY 无头自检只触发一次
 

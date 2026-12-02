@@ -9,6 +9,7 @@ using namespace Qt::StringLiterals;
 
 #include "mainwindow.h"
 #include "quarkapi.h"
+#include "curlhttp.h"
 #include "weblogindialog.h"
 #include "transfermanager.h"
 #include <QCoreApplication>
@@ -110,6 +111,48 @@ static int runSelfTest(int argc, char *argv[])
         api.deleteFiles({fid}, [&](const ApiResult &r) { r3 = r; loop4.quit(); });
         loop4.exec();
         check(u"delete"_s, r3.ok, r3.error);
+    }
+    // 分享：创建→我的分享取链接→取消→清理
+    {
+        QEventLoop loop;
+        QString sfid;
+        const QString sname = u"selftest-share-%1"_s.arg(QDateTime::currentMSecsSinceEpoch() % 100000);
+        api.createFolder(u"0"_s, sname, [&](const ApiResult &r) { sfid = r.data.value(u"fid"_s).toString(); loop.quit(); });
+        loop.exec();
+        bool shareOk = false;
+        QString shareId;
+        if (!sfid.isEmpty()) {
+            QEventLoop l2; QString tid;
+            api.createShare({sfid}, sname, 4, QString(), [&](const ApiResult &r) { tid = r.data.value(u"task_id"_s).toString(); l2.quit(); });
+            l2.exec();
+            for (int i = 0; i < 20 && !tid.isEmpty(); ++i) {
+                QEventLoop l3; int st = -1;
+                api.fetchTask(tid, [&](const ApiResult &r) { st = r.data.value(u"status"_s).toInt(); l3.quit(); });
+                l3.exec(); if (st == 2) break; wait(500);
+            }
+            QEventLoop l4; ApiResult mp;
+            api.myShares(1, 10, [&](const ApiResult &r) { mp = r; l4.quit(); });
+            l4.exec();
+            for (const auto &v : mp.data.value(u"list"_s).toArray()) {
+                const auto o = v.toObject();
+                if (o.value(u"title"_s).toString() == sname) {
+                    shareId = o.value(u"share_id"_s).toString();
+                    shareOk = !o.value(u"share_url"_s).toString().isEmpty();
+                }
+            }
+            if (!shareId.isEmpty()) {
+                QEventLoop l5; api.cancelShare({shareId}, [&](const ApiResult &) { l5.quit(); }); l5.exec();
+            }
+            QEventLoop l6; QString dtid;
+            api.deleteFiles({sfid}, [&](const ApiResult &r) { dtid = r.data.value(u"task_id"_s).toString(); l6.quit(); });
+            l6.exec();
+            for (int i = 0; i < 20 && !dtid.isEmpty(); ++i) {
+                QEventLoop l7; int st = -1;
+                api.fetchTask(dtid, [&](const ApiResult &r) { st = r.data.value(u"status"_s).toInt(); l7.quit(); });
+                l7.exec(); if (st == 2) break; wait(500);
+            }
+        }
+        check(u"分享创建/取消"_s, shareOk);
     }
     // 上传 + 下载 + 播放地址
     {
@@ -325,6 +368,125 @@ static int runRecycleProbe(int argc, char **argv)
     return 0;
 }
 
+// 分享接口形状实测（--share-probe）：创建/我的分享/token/detail/转存/取消，全程 scratch
+static int runShareProbe(int argc, char **argv)
+{
+    QCoreApplication app(argc, argv);
+    QCoreApplication::setApplicationName(u"quark-linux"_s);
+    QCoreApplication::setOrganizationName(u"quark-linux"_s);
+    QuarkApi api;
+    if (!api.loadSession()) { qWarning() << "SHARE no session"; return 1; }
+    auto wait = [](int ms) { QEventLoop l; QTimer::singleShot(ms, &l, &QEventLoop::quit); l.exec(); };
+    auto call = [&](const QString &tag, std::function<void(QuarkApi::Callback)> fn) {
+        QEventLoop l; ApiResult res;
+        fn([&](const ApiResult &r) { res = r; l.quit(); });
+        l.exec();
+        qWarning() << "SHARE" << tag << "ok=" << res.ok << "code=" << res.code
+                   << "err=" << res.error << "data=" << QJsonDocument(res.data).toJson(QJsonDocument::Compact).left(400);
+        return res;
+    };
+    const QString name = u"qshare-probe-%1"_s.arg(QDateTime::currentMSecsSinceEpoch() % 100000);
+    QString fid;
+    { QEventLoop l; api.createFolder(u"0"_s, name, [&](const ApiResult &r) { fid = r.data.value(u"fid"_s).toString(); l.quit(); }); l.exec(); }
+    qWarning() << "SHARE scratch fid=" << fid;
+    const auto cr = call(u"create"_s, [&](QuarkApi::Callback cb) { api.createShare({fid}, name, 4, QString(), cb); });
+    const QString ctid = cr.data.value(u"task_id"_s).toString();
+    for (int i = 0; i < 20 && !ctid.isEmpty(); ++i) {
+        QEventLoop l; ApiResult tr;
+        api.fetchTask(ctid, [&](const ApiResult &r) { tr = r; l.quit(); });
+        l.exec();
+        if (tr.data.value(u"status"_s).toInt() == 2) {
+            qWarning() << "SHARE create-task data=" << QJsonDocument(tr.data).toJson(QJsonDocument::Compact).left(500);
+            break;
+        }
+        wait(500);
+    }
+    wait(1500);
+    const auto mp = call(u"mypage"_s, [&](QuarkApi::Callback cb) { api.myShares(1, 10, cb); });
+    const auto first = mp.data.value(u"list"_s).toArray().first().toObject();
+    qWarning() << "SHARE mypage-first keys=" << first.keys().join(u","_s);
+    const QString shareId = first.value(u"share_id"_s).toString();
+    const QString shareUrl = first.value(u"share_url"_s).toString();
+    const QString passcode = first.value(u"passcode"_s).toString();
+    QString pwdId = first.value(u"pwd_id"_s).toString();
+    if (pwdId.isEmpty()) {
+        pwdId = shareUrl;
+        const int pos = pwdId.indexOf(u"/s/"_s);
+        if (pos >= 0) pwdId = pwdId.mid(pos + 3);
+    }
+    qWarning() << "SHARE shareId=" << shareId << "pwdId=" << pwdId << "passcode=" << passcode << "url=" << shareUrl;
+    const auto tk = call(u"token"_s, [&](QuarkApi::Callback cb) { api.shareToken(pwdId, passcode, cb); });
+    const QString stoken = tk.data.value(u"stoken"_s).toString();
+    const auto dt = call(u"detail"_s, [&](QuarkApi::Callback cb) { api.shareDetail(pwdId, stoken, 1, 10, cb); });
+    // stoken 传法对照：raw 不编码 / mypage 自带 stoken
+    {
+        QUrl u(u"https://drive-pc.quark.cn/1/clouddrive/share/sharepage/detail?pr=ucpro&fr=pc&pwd_id="_s + pwdId + u"&_page=1&_size=10&stoken="_s + QString::fromUtf8(QUrl::toPercentEncoding(stoken)));
+        QEventLoop l; ApiResult r;
+        // 直接用未编码 stoken 拼 URL
+        CurlHttp http;
+        CurlHttp::Headers h;
+        h << qMakePair(QByteArray("Cookie"), api.cookieHeader().toUtf8())
+          << qMakePair(QByteArray("User-Agent"), api.userAgent().toUtf8())
+          << qMakePair(QByteArray("Referer"), QByteArray("https://pan.quark.cn/"));
+        http.get(u, h, [&](const HttpResult &hr) { r.ok = hr.status == 200; r.data = QJsonDocument::fromJson(hr.body).object().value(u"data"_s).toObject(); r.error = QString::fromUtf8(hr.body).left(120); l.quit(); });
+        l.exec();
+        qWarning() << "SHARE detail-raw ok=" << r.ok << "body=" << r.error;
+    }
+    {
+        const QString myStoken = first.value(u"stoken"_s).toString();
+        const auto dt2 = call(u"detail-mystoken"_s, [&](QuarkApi::Callback cb) { api.shareDetail(pwdId, myStoken, 1, 10, cb); });
+        Q_UNUSED(dt2);
+    }
+    QStringList fids, tokens;
+    for (const auto &v : dt.data.value(u"list"_s).toArray()) {
+        const auto o = v.toObject();
+        fids << o.value(u"fid"_s).toString();
+        tokens << o.value(u"share_fid_token"_s).toString();
+    }
+    call(u"save"_s, [&](QuarkApi::Callback cb) { api.shareSave(pwdId, stoken, fids, tokens, u"0"_s, cb); });
+    wait(2500);
+    call(u"cancel"_s, [&](QuarkApi::Callback cb) { api.cancelShare({shareId}, cb); });
+    // 清理 scratch 与转存副本
+    wait(1500);
+    QEventLoop rl; QJsonArray root;
+    api.fetchFileList(u"0"_s, [&](bool, const QJsonArray &l, const QString &) { root = l; rl.quit(); });
+    rl.exec();
+    QStringList del;
+    for (const auto &v : root) {
+        const auto o = v.toObject();
+        const QString nm = o.value(u"file_name"_s).toString();
+        if (nm.startsWith(u"qshare-probe-"_s)) del << o.value(u"fid"_s).toString();
+    }
+    if (!del.isEmpty()) {
+        QEventLoop l; QString tid;
+        api.deleteFiles(del, [&](const ApiResult &r) { tid = r.data.value(u"task_id"_s).toString(); l.quit(); });
+        l.exec();
+        for (int i = 0; i < 20 && !tid.isEmpty(); ++i) {
+            QEventLoop l2; int st = -1;
+            api.fetchTask(tid, [&](const ApiResult &r) { st = r.data.value(u"status"_s).toInt(); l2.quit(); });
+            l2.exec(); if (st == 2) break; wait(500);
+        }
+    }
+    // 清掉所有探针遗留分享
+    {
+        QEventLoop l; ApiResult mp;
+        api.myShares(1, 100, [&](const ApiResult &r) { mp = r; l.quit(); });
+        l.exec();
+        QStringList ids;
+        for (const auto &v : mp.data.value(u"list"_s).toArray()) {
+            const auto o = v.toObject();
+            if (o.value(u"title"_s).toString().startsWith(u"qshare-probe-"_s))
+                ids << o.value(u"share_id"_s).toString();
+        }
+        if (!ids.isEmpty()) {
+            QEventLoop l2; api.cancelShare(ids, [&](const ApiResult &) { l2.quit(); }); l2.exec();
+            qWarning() << "SHARE cleaned leftover:" << ids.size();
+        }
+    }
+    qWarning() << "SHARE DONE";
+    return 0;
+}
+
 // 清理探针/自检残留：根目录 scratch 删进回收站，再全选清空回收站（仅当全为测试产物）
 static int runRecycleClean(int argc, char **argv)
 {
@@ -392,6 +554,8 @@ int main(int argc, char *argv[])
         return runRecycleProbe(argc, argv);
     if (argc > 1 && QByteArray(argv[1]) == "--recycle-clean")
         return runRecycleClean(argc, argv);
+    if (argc > 1 && QByteArray(argv[1]) == "--share-probe")
+        return runShareProbe(argc, argv);
     QApplication app(argc, argv);
     QApplication::setApplicationName(u"quark-linux"_s);
     QApplication::setOrganizationName(u"quark-linux"_s);

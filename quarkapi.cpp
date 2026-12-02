@@ -581,6 +581,80 @@ void QuarkApi::recycleRemove(const QStringList &fids, const QStringList &exclude
     recycleOpRaw(u"remove"_s, 0, fids, excludeFids, std::move(cb));
 }
 
+// ---------------------------------------------------------------- 分享
+
+void QuarkApi::createShare(const QStringList &fids, const QString &title, int expiredType,
+                           const QString &passcode, Callback cb)
+{
+    QJsonArray fl;
+    for (const QString &f : fids) fl.append(f);
+    QJsonObject body{{u"fid_list"_s, fl},
+                     {u"title"_s, title},
+                     {u"url_type"_s, 1},
+                     {u"expired_type"_s, expiredType}};
+    if (!passcode.isEmpty()) body[u"passcode"_s] = passcode;
+    send(DriveHost, u"/1/clouddrive/share"_s, {}, body, std::move(cb));
+}
+
+void QuarkApi::myShares(int page, int size, Callback cb)
+{
+    QUrlQuery q;
+    q.addQueryItem(u"_page"_s, QString::number(page));
+    q.addQueryItem(u"_size"_s, QString::number(size));
+    q.addQueryItem(u"_fetch_total"_s, u"1"_s);
+    send(DriveHost, u"/1/clouddrive/share/mypage/detail"_s, q, {}, std::move(cb));
+}
+
+void QuarkApi::cancelShare(const QStringList &shareIds, Callback cb)
+{
+    QJsonArray arr;
+    for (const QString &s : shareIds) arr.append(s);
+    send(DriveHost, u"/1/clouddrive/share/delete"_s, {},
+         QJsonObject{{u"share_ids"_s, arr}}, std::move(cb));
+}
+
+void QuarkApi::shareToken(const QString &pwdId, const QString &passcode, Callback cb)
+{
+    send(DriveHost, u"/1/clouddrive/share/sharepage/token"_s, {},
+         QJsonObject{{u"pwd_id"_s, pwdId}, {u"passcode"_s, passcode}}, std::move(cb));
+}
+
+void QuarkApi::shareDetail(const QString &pwdId, const QString &stoken, int page, int size, Callback cb)
+{
+    // stoken 含 + / = ，QUrlQuery 不会完全编码（+ 被服务端当空格→"非法token"），
+    // 必须 toPercentEncoding 后手动拼 query
+    QUrl url(buildUrl(DriveHost, u"/1/clouddrive/share/sharepage/detail"_s, {}));
+    url.setQuery(u"pr=ucpro&fr=pc&pwd_id=%1&_page=%2&_size=%3&_fetch_total=1&stoken=%4"_s
+                     .arg(pwdId).arg(page).arg(size)
+                     .arg(QString::fromUtf8(QUrl::toPercentEncoding(stoken))));
+    m_http.get(url, browserHeaders(false), [this, cb](const HttpResult &r) {
+        harvestCookies(r.rawHeaders);
+        ApiResult res;
+        res.ok = r.status == 200;
+        const auto o = QJsonDocument::fromJson(r.body).object();
+        res.code = o.value(u"code"_s).toInt();
+        res.data = o.value(u"data"_s).toObject();
+        res.dataArray = o.value(u"data"_s).toArray();
+        if (!res.ok) res.error = o.value(u"message"_s).toString();
+        cb(res);
+    });
+}
+
+void QuarkApi::shareSave(const QString &pwdId, const QString &stoken, const QStringList &fidList,
+                         const QStringList &fidTokenList, const QString &toPdirFid, Callback cb)
+{
+    QJsonArray fl, ftl;
+    for (const QString &f : fidList) fl.append(f);
+    for (const QString &t : fidTokenList) ftl.append(t);
+    send(DriveHost, u"/1/clouddrive/share/sharepage/save"_s, {},
+         QJsonObject{{u"pwd_id"_s, pwdId},
+                     {u"stoken"_s, stoken},
+                     {u"fid_list"_s, fl},
+                     {u"fid_token_list"_s, ftl},
+                     {u"to_pdir_fid"_s, toPdirFid}},
+         std::move(cb));
+}
+
 void QuarkApi::fetchPlayInfo(const QString &fid,
                              std::function<void(bool, const QJsonObject &, const QString &)> cb)
 {

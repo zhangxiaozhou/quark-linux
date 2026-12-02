@@ -4,11 +4,14 @@
 #include "filelistmodel.h"
 #include "dirpickdialog.h"
 #include "imageviewerdialog.h"
+#include "sharedialog.h"
 #include "playerwindow.h"
 #include "quarkapi.h"
 #include "transfermanager.h"
 
 #include <QButtonGroup>
+#include <QApplication>
+#include <QClipboard>
 #include <QComboBox>
 #include <QDir>
 #include <QDragEnterEvent>
@@ -77,6 +80,10 @@ MainWindow::MainWindow(QuarkApi *api, QWidget *parent)
         m_stack->setCurrentIndex(2);
         refreshRecycle();
     }
+    if (qEnvironmentVariableIsSet("QUARK_OPEN_SHARES")) {
+        m_stack->setCurrentIndex(3);
+        refreshShares();
+    }
 }
 
 void MainWindow::setupUi()
@@ -144,6 +151,7 @@ void MainWindow::setupUi()
     setupFilePage();
     setupTransferPage();
     setupRecyclePage();
+    setupSharePage();
     vlay->addWidget(m_stack, 1);
 
     lay->addWidget(content, 1);
@@ -173,19 +181,23 @@ QWidget *MainWindow::setupSidebar()
     m_navFiles = new QPushButton(u"文件"_s);
     m_navTransfers = new QPushButton(u"传输"_s);
     auto *navRecycle = new QPushButton(u"回收站"_s);
+    auto *navShares = new QPushButton(u"我的分享"_s);
     auto *group = new QButtonGroup(this);
     group->setExclusive(true);
     group->addButton(m_navFiles, 0);
     group->addButton(m_navTransfers, 1);
     group->addButton(navRecycle, 2);
+    group->addButton(navShares, 3);
     connect(group, &QButtonGroup::idClicked, this, [this](int id) {
         m_stack->setCurrentIndex(id);
         if (id == 2) refreshRecycle();   // 进页即刷新
+        if (id == 3) refreshShares();
     });
     m_navFiles->setChecked(true);
     lay->addWidget(m_navFiles);
     lay->addWidget(m_navTransfers);
     lay->addWidget(navRecycle);
+    lay->addWidget(navShares);
 
     lay->addStretch(1);
 
@@ -521,6 +533,89 @@ void MainWindow::setupRecyclePage()
             if (!r.ok) { QMessageBox::warning(this, u"清空失败"_s, r.error); return; }
             refreshRecycle();
         });
+    });
+}
+
+// ---------------------------------------------------------------- 我的分享
+
+void MainWindow::setupSharePage()
+{
+    auto *page = new QWidget;
+    auto *lay = new QVBoxLayout(page);
+    lay->setContentsMargins(0, 0, 0, 0);
+    lay->setSpacing(8);
+    auto *top = new QHBoxLayout;
+    auto *info = new QLabel(u"我的分享"_s);
+    info->setStyleSheet(u"color:#6B7280;"_s);
+    auto *saveBtn = new QPushButton(u"转存他人分享"_s);
+    saveBtn->setObjectName(u"primaryBtn"_s);
+    auto *copyBtn = new QPushButton(u"复制链接"_s);
+    copyBtn->setObjectName(u"toolBtn"_s);
+    auto *cancelBtn = new QPushButton(u"取消分享"_s);
+    cancelBtn->setObjectName(u"toolBtn"_s);
+    auto *refreshBtn = new QPushButton;
+    refreshBtn->setObjectName(u"iconBtn"_s);
+    refreshBtn->setIcon(style()->standardIcon(QStyle::SP_BrowserReload));
+    refreshBtn->setFlat(true);
+    top->addWidget(info);
+    top->addStretch(1);
+    top->addWidget(refreshBtn);
+    top->addWidget(copyBtn);
+    top->addWidget(cancelBtn);
+    top->addWidget(saveBtn);
+    m_shareView = new QTreeWidget;
+    m_shareView->setHeaderLabels({u"标题"_s, u"链接"_s, u"有效期"_s, u"浏览/转存"_s});
+    m_shareView->setRootIsDecorated(false);
+    m_shareView->setSelectionMode(QAbstractItemView::ExtendedSelection);
+    m_shareView->setSelectionBehavior(QAbstractItemView::SelectRows);
+    m_shareView->header()->setSectionResizeMode(0, QHeaderView::Stretch);
+    m_shareView->setAlternatingRowColors(true);
+    lay->addLayout(top);
+    lay->addWidget(m_shareView, 1);
+    m_stack->addWidget(page);
+
+    QObject::connect(refreshBtn, &QPushButton::clicked, this, &MainWindow::refreshShares);
+    QObject::connect(saveBtn, &QPushButton::clicked, this, [this]() { shareSaveFlow(this, m_api); });
+    QObject::connect(copyBtn, &QPushButton::clicked, this, [this]() {
+        const auto sel = m_shareView->selectedItems();
+        if (sel.isEmpty()) { statusBar()->showMessage(u"请先选中分享"_s, 3000); return; }
+        QStringList urls;
+        for (auto *it : sel) urls << it->data(0, Qt::UserRole + 1).toString();
+        QApplication::clipboard()->setText(urls.join(u"\n"_s));
+        statusBar()->showMessage(u"已复制 %1 条链接"_s.arg(urls.size()), 3000);
+    });
+    QObject::connect(cancelBtn, &QPushButton::clicked, this, [this]() {
+        const auto sel = m_shareView->selectedItems();
+        if (sel.isEmpty()) { statusBar()->showMessage(u"请先选中分享"_s, 3000); return; }
+        if (QMessageBox::question(this, u"取消分享"_s,
+                                  u"取消 %1 条分享？链接将失效。"_s.arg(sel.size()))
+            != QMessageBox::Yes) return;
+        QStringList ids;
+        for (auto *it : sel) ids << it->data(0, Qt::UserRole).toString();
+        m_api->cancelShare(ids, [this](const ApiResult &r) {
+            if (!r.ok) { QMessageBox::warning(this, u"取消分享"_s, r.error); return; }
+            refreshShares();
+        });
+    });
+}
+
+void MainWindow::refreshShares()
+{
+    m_api->myShares(1, 100, [this](const ApiResult &r) {
+        m_shareView->clear();
+        if (!r.ok) { statusBar()->showMessage(u"分享列表加载失败："_s + r.error, 5000); return; }
+        for (const auto &v : r.data.value(u"list"_s).toArray()) {
+            const auto o = v.toObject();
+            auto *it = new QTreeWidgetItem(m_shareView);
+            it->setText(0, o.value(u"title"_s).toString());
+            it->setText(1, o.value(u"share_url"_s).toString());
+            const qint64 exp = qint64(o.value(u"expired_at"_s).toDouble());
+            it->setText(2, o.value(u"expired_type"_s).toInt() == 1 ? u"永久"_s
+                        : QDateTime::fromMSecsSinceEpoch(exp).toString(u"yyyy-MM-dd"_s));
+            it->setText(3, u"%1 / %2"_s.arg(o.value(u"click_pv"_s).toInt()).arg(o.value(u"save_pv"_s).toInt()));
+            it->setData(0, Qt::UserRole, o.value(u"share_id"_s).toString());
+            it->setData(0, Qt::UserRole + 1, o.value(u"share_url"_s).toString());
+        }
     });
 }
 
@@ -899,6 +994,11 @@ void MainWindow::onContextMenu(const QPoint &pos)
     connect(menu.addAction(u"下载到本地…"_s), &QAction::triggered,
             this, &MainWindow::downloadSelected);
     menu.addSeparator();
+    connect(menu.addAction(u"分享…"_s), &QAction::triggered, this, [this, sel]() {
+        QStringList fids;
+        for (const auto &o : sel) fids << o.value(u"fid"_s).toString();
+        shareCreateFlow(this, m_api, fids, sel.first().value(u"file_name"_s).toString());
+    });
     connect(menu.addAction(u"移动到…"_s), &QAction::triggered, this, [this]() { moveCopySelected(true); });
     connect(menu.addAction(u"复制到…"_s), &QAction::triggered, this, [this]() { moveCopySelected(false); });
     menu.addSeparator();

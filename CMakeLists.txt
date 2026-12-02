@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.19)
-project(quark-linux VERSION 0.3.4 LANGUAGES CXX)
+project(quark-linux VERSION 0.4.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -27,6 +27,7 @@ qt_add_executable(quark-linux
     playerwindow.h playerwindow.cpp
     dirpickdialog.h dirpickdialog.cpp
     imageviewerdialog.h imageviewerdialog.cpp
+    sharedialog.h sharedialog.cpp
     mainwindow.h mainwindow.cpp
     icons/icons.qrc   # 应用图标：手写 qrc 控制 alias（qt_add_resources(FILES) 会生成 /icons/icons/... 双层路径）
     third_party/qrcodegen.cpp
