@@ -120,6 +120,9 @@ unset QT_PLUGIN_PATH
 LD_LIBRARY_PATH="$APPDIR/usr/lib" ldd -r "$APPDIR/usr/bin/quark-linux" | grep -q "undefined symbol" \
     && { echo "❌ 存在 undefined symbol"; exit 1; } || true
 
+echo "==> 规范权限(公开包须对其他用户可读/可执行,Qt 源 locales 目录是 0700)"
+chmod -R a+rX "$APPDIR"
+
 echo "==> 打包 AppImage"
 RUNTIME_ARG=""
 [ -f "$RUNTIME" ] && RUNTIME_ARG="--runtime-file $RUNTIME"

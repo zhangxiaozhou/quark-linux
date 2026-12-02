@@ -4,6 +4,7 @@
 
 class FileListModel;
 class QLabel;
+class QListView;
 class QLineEdit;
 class QProgressBar;
 class QPushButton;
@@ -27,6 +28,8 @@ class MainWindow : public QMainWindow {
     Q_OBJECT
 public:
     explicit MainWindow(QuarkApi *api, QWidget *parent = nullptr);
+    TransferManager *transfers() const { return m_transfers; }
+    void downloadFolderTo(const QString &fid, const QString &name, const QString &localBase);
 
 protected:
     void closeEvent(QCloseEvent *e) override;
@@ -76,6 +79,8 @@ private:
     void playEntry(const QJsonObject &o);
     void playAudioEntry(const QJsonObject &o);   // 音频：原始直链进播放器
     void openImageViewer(const QJsonObject &start);   // 图片查看器（同目录多图切换）
+    void setGridMode(bool grid);         // 列表/网格切换
+    void downloadFolder(const QJsonObject &dirEntry);   // 递归下载文件夹（带选目录对话框）
     void waitTaskThenRefresh(const QString &taskId, const QString &what);
     void moveCopySelected(bool move);   // 移动/复制选中项到别的目录（DirPickDialog 选目标）
     void refreshTransferView();
@@ -91,6 +96,10 @@ private:
 
     FileListModel *m_model = nullptr;
     QTreeView *m_view = nullptr;
+    QListView *m_grid = nullptr;         // 网格视图
+    QWidget *m_filePage = nullptr;       // 文件页容器（list/grid 切换）
+    bool m_gridMode = false;
+    QPushButton *m_viewToggle = nullptr;
     QLabel *m_crumbLabel = nullptr;      // 富文本面包屑(链接可点)
     QLineEdit *m_search = nullptr;
     QLabel *m_statusLeft = nullptr;

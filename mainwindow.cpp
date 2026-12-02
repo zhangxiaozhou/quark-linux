@@ -28,6 +28,7 @@
 #include <QDebug>
 #include <QLabel>
 #include <QLineEdit>
+#include <QListView>
 #include <QMenu>
 #include <QMessageBox>
 #include <QPainter>
@@ -80,6 +81,7 @@ MainWindow::MainWindow(QuarkApi *api, QWidget *parent)
         m_stack->setCurrentIndex(2);
         refreshRecycle();
     }
+    if (qEnvironmentVariableIsSet("QUARK_GRID")) setGridMode(true);
     if (qEnvironmentVariableIsSet("QUARK_OPEN_SHARES")) {
         m_stack->setCurrentIndex(3);
         refreshShares();
@@ -287,7 +289,9 @@ QWidget *MainWindow::setupTopBar()
         for (int i = 0; i < m_model->rowCount(); ++i) {
             const QString name = m_model->index(i, FileListModel::ColName)
                                      .data(FileListModel::NameRole).toString();
-            m_view->setRowHidden(i, {}, !text.isEmpty() && !name.contains(text, Qt::CaseInsensitive));
+            const bool hid = !text.isEmpty() && !name.contains(text, Qt::CaseInsensitive);
+            m_view->setRowHidden(i, {}, hid);
+            m_grid->setRowHidden(i, hid);
         }
     });
     // 回车 = 全局搜索；清空 = 退出搜索
@@ -305,6 +309,13 @@ QWidget *MainWindow::setupTopBar()
     refreshBtn->setToolTip(u"刷新"_s);
     refreshBtn->setFlat(true);
     connect(refreshBtn, &QPushButton::clicked, this, &MainWindow::refresh);
+
+    m_viewToggle = new QPushButton;
+    m_viewToggle->setObjectName(u"iconBtn"_s);
+    m_viewToggle->setIcon(style()->standardIcon(QStyle::SP_FileDialogContentsView));
+    m_viewToggle->setToolTip(u"切换为网格"_s);
+    m_viewToggle->setFlat(true);
+    connect(m_viewToggle, &QPushButton::clicked, this, [this]() { setGridMode(!m_gridMode); });
 
     // 排序：字段下拉 + 升/降序切换（服务端 _sort，目录恒在前）
     auto *sortField = new QComboBox;
@@ -358,6 +369,7 @@ QWidget *MainWindow::setupTopBar()
     lay->addStretch(1);
     lay->addWidget(m_search);
     lay->addWidget(refreshBtn);
+    lay->addWidget(m_viewToggle);
     lay->addWidget(sortField);
     lay->addWidget(sortOrder);
     lay->addWidget(newFolderBtn);
@@ -396,7 +408,49 @@ void MainWindow::setupFilePage()
     // 删除键
     auto *del = new QShortcut(QKeySequence(Qt::Key_Delete), m_view);
     connect(del, &QShortcut::activated, this, &MainWindow::doDelete);
-    m_stack->addWidget(m_view);
+
+    // 网格视图（复用同一 model：QListView 读第 0 列的 Display/Decoration）
+    m_grid = new QListView;
+    m_grid->setModel(m_model);
+    m_grid->setViewMode(QListView::IconMode);
+    m_grid->setIconSize(QSize(64, 64));
+    m_grid->setGridSize(QSize(112, 118));
+    m_grid->setSpacing(6);
+    m_grid->setWordWrap(true);
+    m_grid->setResizeMode(QListView::Adjust);
+    m_grid->setMovement(QListView::Static);
+    m_grid->setSelectionMode(QAbstractItemView::ExtendedSelection);
+    m_grid->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    m_grid->setContextMenuPolicy(Qt::CustomContextMenu);
+    m_grid->setStyleSheet(u"QListView{background:white;border:1px solid #E5E7EB;border-radius:8px;}"
+                          u"QListView::item{color:#1F2329;}"_s);
+    connect(m_grid, &QListView::doubleClicked, this, &MainWindow::onActivated);
+    connect(m_grid, &QListView::customContextMenuRequested, this, &MainWindow::onContextMenu);
+    m_grid->hide();
+
+    m_filePage = new QWidget;
+    auto *fl = new QVBoxLayout(m_filePage);
+    fl->setContentsMargins(0, 0, 0, 0);
+    fl->addWidget(m_view);
+    fl->addWidget(m_grid);
+    m_stack->addWidget(m_filePage);
+}
+
+void MainWindow::setGridMode(bool grid)
+{
+    m_gridMode = grid;
+    m_view->setVisible(!grid);
+    m_grid->setVisible(grid);
+    if (m_viewToggle) {
+        m_viewToggle->setIcon(style()->standardIcon(grid ? QStyle::SP_FileDialogListView
+                                                         : QStyle::SP_FileDialogContentsView));
+        m_viewToggle->setToolTip(grid ? u"切换为列表"_s : u"切换为网格"_s);
+    }
+    // 同步搜索过滤的隐藏行
+    for (int i = 0; i < m_model->rowCount(); ++i) {
+        const bool hidden = m_view->isRowHidden(i, {});
+        m_grid->setRowHidden(i, hidden);
+    }
 }
 
 // ---------------------------------------------------------------- 回收站
@@ -901,9 +955,16 @@ void MainWindow::updateBreadcrumb()
 QList<QJsonObject> MainWindow::selectedEntries() const
 {
     QList<QJsonObject> out;
-    const auto sel = m_view->selectionModel()->selectedRows(FileListModel::ColName);
-    for (const auto &idx : sel)
-        out.append(idx.data(FileListModel::JsonRole).toJsonObject());
+    if (m_gridMode) {
+        const auto sel = m_grid->selectionModel()->selectedIndexes();
+        for (const auto &idx : sel)
+            if (idx.column() == FileListModel::ColName)
+                out.append(idx.data(FileListModel::JsonRole).toJsonObject());
+    } else {
+        const auto sel = m_view->selectionModel()->selectedRows(FileListModel::ColName);
+        for (const auto &idx : sel)
+            out.append(idx.data(FileListModel::JsonRole).toJsonObject());
+    }
     return out;
 }
 
@@ -975,10 +1036,13 @@ void MainWindow::openImageViewer(const QJsonObject &start)
 
 void MainWindow::onContextMenu(const QPoint &pos)
 {
-    const QModelIndex idx = m_view->indexAt(pos);
+    const QModelIndex idx = m_gridMode ? m_grid->indexAt(pos) : m_view->indexAt(pos);
     if (!idx.isValid()) return;
-    m_view->selectionModel()->select(idx, QItemSelectionModel::SelectCurrent
-                                             | QItemSelectionModel::Rows);
+    if (m_gridMode)
+        m_grid->selectionModel()->select(idx, QItemSelectionModel::ClearAndSelect);
+    else
+        m_view->selectionModel()->select(idx, QItemSelectionModel::SelectCurrent
+                                                 | QItemSelectionModel::Rows);
     const auto sel = selectedEntries();
     if (sel.isEmpty()) return;
     const bool single = sel.size() == 1;
@@ -987,8 +1051,10 @@ void MainWindow::onContextMenu(const QPoint &pos)
     const bool isVideo = isVideoEntry(o);
 
     QMenu menu(this);
-    if (single && isDir)
+    if (single && isDir) {
         connect(menu.addAction(u"打开"_s), &QAction::triggered, this, [this, o]() { openEntry(o); });
+        connect(menu.addAction(u"下载文件夹…"_s), &QAction::triggered, this, [this, o]() { downloadFolder(o); });
+    }
     if (isVideo)
         connect(menu.addAction(u"播放"_s), &QAction::triggered, this, [this, o]() { playEntry(o); });
     connect(menu.addAction(u"下载到本地…"_s), &QAction::triggered,
@@ -1131,6 +1197,49 @@ void MainWindow::downloadEntries(const QList<QJsonObject> &entries)
                                      o.value(u"file_name"_s).toString(),
                                      qint64(o.value(u"size"_s).toDouble()), dir);
     }
+}
+
+// 文件夹下载：递归列目录 + 现有单文件下载队列（本地保持目录结构）
+void MainWindow::downloadFolder(const QJsonObject &dirEntry)
+{
+    const QString fid = dirEntry.value(u"fid"_s).toString();
+    const QString name = dirEntry.value(u"file_name"_s).toString();
+    const QString base = QFileDialog::getExistingDirectory(
+        this, u"选择保存位置"_s, m_downloadDir);
+    if (base.isEmpty()) return;
+    m_downloadDir = base;
+    downloadFolderTo(fid, name, base);
+    m_stack->setCurrentIndex(1);   // 跳到传输页看进度
+}
+
+void MainWindow::downloadFolderTo(const QString &fid, const QString &name, const QString &base)
+{
+    const QString root = QDir(base).filePath(name);
+    QDir().mkpath(root);
+    auto *count = new int(0);
+    QPointer<MainWindow> self(this);
+    std::function<void(const QString &, const QString &)> walk =
+        [this, self, count, &walk](const QString &pfid, const QString &localPath) {
+        m_api->fetchFileList(pfid, [this, self, count, localPath, &walk](
+                                       bool ok, const QJsonArray &list, const QString &) {
+            if (!self || !ok) return;
+            for (const auto &v : list) {
+                const QJsonObject f = v.toObject();
+                const QString fn = f.value(u"file_name"_s).toString();
+                if (f.value(u"dir"_s).toBool()) {
+                    const QString sub = QDir(localPath).filePath(fn);
+                    QDir().mkpath(sub);
+                    walk(f.value(u"fid"_s).toString(), sub);
+                } else {
+                    m_transfers->enqueueDownload(f.value(u"fid"_s).toString(), fn,
+                                                 qint64(f.value(u"size"_s).toDouble()), localPath);
+                    ++(*count);
+                }
+            }
+            statusBar()->showMessage(u"文件夹下载：已加入 %1 个任务"_s.arg(*count), 5000);
+        });
+    };
+    walk(fid, root);
 }
 
 void MainWindow::playEntry(const QJsonObject &o)

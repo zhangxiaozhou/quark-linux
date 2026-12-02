@@ -13,6 +13,7 @@ using namespace Qt::StringLiterals;
 #include "weblogindialog.h"
 #include "transfermanager.h"
 #include <QCoreApplication>
+#include <QCryptographicHash>
 #include <QDebug>
 #include <QFile>
 #include <QDir>
@@ -368,6 +369,59 @@ static int runRecycleProbe(int argc, char **argv)
     return 0;
 }
 
+// 文件夹下载回归（--folder-probe）：建 scratch 目录+传小文件→downloadFolderTo→校验本地→清理
+static int runFolderProbe(int argc, char **argv)
+{
+    QApplication app(argc, argv);
+    QCoreApplication::setApplicationName(u"quark-linux"_s);
+    QCoreApplication::setOrganizationName(u"quark-linux"_s);
+    QuarkApi api;
+    if (!api.loadSession()) { qWarning() << "FOLDER no session"; return 1; }
+    MainWindow mw(&api);
+    auto wait = [](int ms) { QEventLoop l; QTimer::singleShot(ms, &l, &QEventLoop::quit); l.exec(); };
+    const QString name = u"qfolder-probe-%1"_s.arg(QDateTime::currentMSecsSinceEpoch() % 100000);
+    QString fid;
+    { QEventLoop l; api.createFolder(u"0"_s, name, [&](const ApiResult &r) { fid = r.data.value(u"fid"_s).toString(); l.quit(); }); l.exec(); }
+    // 传一个小文件进 scratch 目录（复用 TransferManager 已验证链路）
+    const QByteArray content = "hello folder download\n";
+    QDir(u"/tmp/qfolder-src"_s).mkpath(u"."_s);
+    const QString srcPath = u"/tmp/qfolder-src/a.txt"_s;
+    { QFile f(srcPath); f.open(QIODevice::WriteOnly); f.write(content); }
+    QEventLoop ul;
+    QObject::connect(mw.transfers(), &TransferManager::allTransfersFinished, &ul, &QEventLoop::quit);
+    QTimer::singleShot(30000, &ul, &QEventLoop::quit);
+    mw.transfers()->enqueueUpload(srcPath, fid);
+    ul.exec();
+    qWarning() << "FOLDER upload state=" << int(mw.transfers()->items().first()->state)
+               << "err=" << mw.transfers()->items().first()->error;
+    wait(1500);
+    const QString base = u"/tmp/qfolderprobe"_s;
+    QDir(base).removeRecursively();
+    mw.downloadFolderTo(fid, name, base);
+    QEventLoop dl;
+    QObject::connect(mw.transfers(), &TransferManager::allTransfersFinished, &dl, &QEventLoop::quit);
+    QTimer::singleShot(30000, &dl, &QEventLoop::quit);
+    dl.exec();
+    wait(1000);
+    const bool ok = QFile::exists(QDir(base).filePath(name + u"/a.txt"_s));
+    qWarning() << "FOLDER download ok=" << ok << "tasks=" << mw.transfers()->items().size();
+    for (const auto *t : mw.transfers()->items())
+        qWarning() << "FOLDER task" << t->fileName << "state=" << int(t->state) << "err=" << t->error;
+    qWarning() << "FOLDER local:" << QDir(QDir(base).filePath(name)).entryList(QDir::Files);
+    qWarning() << "FOLDER base:" << QDir(base).entryList(QDir::Dirs);
+    // 清理云端 scratch + 本地
+    QEventLoop cl; QString tid;
+    api.deleteFiles({fid}, [&](const ApiResult &r) { tid = r.data.value(u"task_id"_s).toString(); cl.quit(); }); cl.exec();
+    for (int i = 0; i < 20 && !tid.isEmpty(); ++i) {
+        QEventLoop l2; int st = -1;
+        api.fetchTask(tid, [&](const ApiResult &r) { st = r.data.value(u"status"_s).toInt(); l2.quit(); }); l2.exec();
+        if (st == 2) break; wait(500);
+    }
+    QDir(base).removeRecursively();
+    qWarning() << "FOLDER DONE";
+    return ok ? 0 : 1;
+}
+
 // 分享接口形状实测（--share-probe）：创建/我的分享/token/detail/转存/取消，全程 scratch
 static int runShareProbe(int argc, char **argv)
 {
@@ -556,6 +610,8 @@ int main(int argc, char *argv[])
         return runRecycleClean(argc, argv);
     if (argc > 1 && QByteArray(argv[1]) == "--share-probe")
         return runShareProbe(argc, argv);
+    if (argc > 1 && QByteArray(argv[1]) == "--folder-probe")
+        return runFolderProbe(argc, argv);
     QApplication app(argc, argv);
     QApplication::setApplicationName(u"quark-linux"_s);
     QApplication::setOrganizationName(u"quark-linux"_s);
