@@ -11,6 +11,7 @@ VERSION="$(sed -n 's/project(quark-linux VERSION \([0-9.]*\).*/\1/p' "$ROOT/CMak
 APPDIR="$ROOT/AppDir"
 OUT="$ROOT/quark-linux-$VERSION-x86_64.AppImage"
 TOOL="$ROOT/third_party/bin/appimagetool-x86_64.AppImage"
+RUNTIME="$ROOT/third_party/bin/runtime-x86_64"   # 预下载的 type2 runtime（离线打包）
 
 BIN="$BUILD/quark-linux"
 [ -x "$BIN" ] || { echo "❌ 未找到 $BIN,先构建: cmake -B $BUILD -DCMAKE_PREFIX_PATH=$QTDIR && cmake --build $BUILD"; exit 1; }
@@ -120,5 +121,7 @@ LD_LIBRARY_PATH="$APPDIR/usr/lib" ldd -r "$APPDIR/usr/bin/quark-linux" | grep -q
     && { echo "❌ 存在 undefined symbol"; exit 1; } || true
 
 echo "==> 打包 AppImage"
-ARCH=x86_64 "$TOOL" --comp zstd "$APPDIR" "$OUT" >/dev/null
+RUNTIME_ARG=""
+[ -f "$RUNTIME" ] && RUNTIME_ARG="--runtime-file $RUNTIME"
+ARCH=x86_64 "$TOOL" --comp zstd $RUNTIME_ARG "$APPDIR" "$OUT" >/dev/null
 echo "✅ $OUT ($(du -h "$OUT" | cut -f1))"

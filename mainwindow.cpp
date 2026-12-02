@@ -353,6 +353,8 @@ void MainWindow::setupFilePage()
 {
     m_model = new FileListModel(this);
     m_view = new QTreeView;
+    m_model->setThumbnailApi(m_api);   // 图片/视频列表缩略图
+    m_view->setIconSize(QSize(32, 32));
     m_view->setModel(m_model);
     m_view->setRootIsDecorated(false);
     m_view->setAlternatingRowColors(true);

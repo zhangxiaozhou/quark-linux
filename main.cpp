@@ -220,7 +220,8 @@ int main(int argc, char *argv[])
         // （offscreen 平台可用，WM 合成输入不可靠环境下的 UI 验证手段）
         const QString shot = qEnvironmentVariable("QUARK_SCREENSHOT");
         if (!shot.isEmpty()) {
-            QTimer::singleShot(4000, &w, [&w, shot]() {
+            const int shotMs = qEnvironmentVariableIntValue("QUARK_SCREENSHOT_MS");
+            QTimer::singleShot(shotMs > 0 ? shotMs : 4000, &w, [&w, shot]() {
                 w.grab().save(shot);
                 QApplication::exit(0);
             });

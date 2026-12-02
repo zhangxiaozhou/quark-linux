@@ -81,6 +81,10 @@ public:
                         std::function<void(bool ok, const QString &err)> cb);
     // 直接下载图片 URL（头像等公开资源，不走网盘 fid 直链）
     void downloadImage(const QUrl &url, std::function<void(const QImage &)> cb);
+    // 缩略图：/file/{video/,}thumbnail → 302 CDN（webp/png），需登录 Cookie 跟随
+    // kind: "video" 走 video/thumbnail，"image" 走 thumbnail
+    void fetchThumbnail(const QString &fid, const QString &kind,
+                        std::function<void(const QImage &)> cb);
     void createFolder(const QString &pdirFid, const QString &name, Callback cb);
     void renameFile(const QString &fid, const QString &newName, Callback cb);
     void deleteFiles(const QStringList &fids, Callback cb);       // 异步任务

@@ -446,6 +446,29 @@ void QuarkApi::downloadImage(const QUrl &url, std::function<void(const QImage &)
     });
 }
 
+// 缩略图：两跳——drive-pc 返回 302 到 CDN，CDN 校验登录 Cookie（同视频 CDN）。
+// curl 已设跟随重定向，Cookie 头全程携带
+void QuarkApi::fetchThumbnail(const QString &fid, const QString &kind,
+                              std::function<void(const QImage &)> cb)
+{
+    const QString path = (kind == u"video"_s)
+        ? u"/1/clouddrive/file/video/thumbnail"_s
+        : u"/1/clouddrive/file/thumbnail"_s;
+    QUrlQuery q;
+    q.addQueryItem(u"fid"_s, fid);
+    q.addQueryItem(u"size"_s, u"160"_s);
+    CurlHttp::Headers hdrs;
+    hdrs << qMakePair(QByteArray("User-Agent"), m_userAgent.toUtf8())
+      << qMakePair(QByteArray("Cookie"), cookieHeader().toUtf8())
+      << qMakePair(QByteArray("Referer"), QByteArray("https://pan.quark.cn/"));
+    m_http.get(buildUrl(DriveHost, path, q), hdrs, [cb](const HttpResult &r) {
+        QImage img;
+        if (r.status == 200)
+            img.loadFromData(r.body);
+        cb(img);
+    });
+}
+
 void QuarkApi::createFolder(const QString &pdirFid, const QString &name, Callback cb)
 {
     send(DriveHost, u"/1/clouddrive/file"_s, {},

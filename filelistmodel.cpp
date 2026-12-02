@@ -1,9 +1,12 @@
 #include <QStringView>
 #include "filelistmodel.h"
+#include "quarkapi.h"
 
 #include <QApplication>
 #include <QDateTime>
 #include <QDir>
+#include <QDebug>
+#include <QPointer>
 #include <QStyle>
 
 using namespace Qt::StringLiterals;
@@ -56,6 +59,39 @@ static QIcon iconForEntry(const QJsonObject &o)
     return QApplication::style()->standardIcon(sp);
 }
 
+void FileListModel::setThumbnailApi(QuarkApi *api)
+{
+    m_api = api;
+}
+
+// 异步缩略图：缓存 miss → 后台拉取 → 完成后发 dataChanged。
+// 仅 image/video 两类；m_thumbPending 防止重复请求
+QVariant FileListModel::thumbnailFor(const QJsonObject &o, const QModelIndex &idx) const
+{
+    const QString fid = o.value(u"fid"_s).toString();
+    const auto it = m_thumbs.constFind(fid);
+    if (it != m_thumbs.constEnd())
+        return QIcon(QPixmap::fromImage(it.value()));
+    if (!m_api || !m_thumbPending.contains(fid)) {
+        m_thumbPending.insert(fid);
+        const QString kind = entryFormatType(o).startsWith(u"video"_s) ? u"video"_s : u"image"_s;
+        QPointer<FileListModel> self = const_cast<FileListModel *>(this);
+        QModelIndex col0 = index(idx.row(), ColName);
+        qWarning() << "[thumb] request" << fid.left(8) << kind;
+        m_api->fetchThumbnail(fid, kind, [self, fid, col0](const QImage &img) mutable {
+            qWarning() << "[thumb] cb" << fid.left(8) << "null:" << img.isNull();
+            if (!self || img.isNull()) return;
+            self->m_thumbs.insert(fid, img);
+            const int row = self->indexOfFid(fid);
+            if (row >= 0)
+                emit self->dataChanged(self->index(row, FileListModel::ColName),
+                                       self->index(row, FileListModel::ColName),
+                                       {Qt::DecorationRole});
+        });
+    }
+    return iconForEntry(o);   // 加载中先给标准图标
+}
+
 QVariant FileListModel::data(const QModelIndex &idx, int role) const
 {
     if (!idx.isValid() || idx.row() >= int(m_files.size())) return {};
@@ -72,7 +108,13 @@ QVariant FileListModel::data(const QModelIndex &idx, int role) const
         }
         break;
     case Qt::DecorationRole:
-        if (idx.column() == ColName) return iconForEntry(o);
+        if (idx.column() == ColName) {
+            const QString kind = entryFormatType(o);
+            // format_type 是 MIME（"image/png"、"video/mp4"），要前缀匹配
+            if (kind != u"dir"_s && (kind.startsWith(u"image"_s) || kind.startsWith(u"video"_s)) && m_api)
+                return thumbnailFor(o, idx);
+            return iconForEntry(o);
+        }
         break;
     case Qt::TextAlignmentRole:
         if (idx.column() == ColSize) return int(Qt::AlignRight | Qt::AlignVCenter);
@@ -103,6 +145,8 @@ void FileListModel::setFiles(const QJsonArray &files)
 {
     beginResetModel();
     m_files = files;
+    m_thumbs.clear();        // 换目录/刷新：缩略图缓存与在途请求一并清
+    m_thumbPending.clear();
     endResetModel();
 }
 

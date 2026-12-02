@@ -1,8 +1,12 @@
 #pragma once
 
 #include <QAbstractTableModel>
+#include <QHash>
+#include <QImage>
 #include <QJsonArray>
 #include <QJsonObject>
+#include <QSet>
+#include <QString>
 
 // 网盘文件表模型：名称 / 大小 / 修改时间
 // 数据源为 /file/sort 返回的原始 JSON 条目（fid, file_name, dir, size, updated_at…）
@@ -25,9 +29,16 @@ public:
     void removeRowsByFids(const QStringList &fids);
     bool isEmpty() const { return m_files.isEmpty(); }
 
+    // 缩略图：setFiles 时传入 api（可为空 = 不加载缩略图）
+    void setThumbnailApi(class QuarkApi *api);
+
     static QString formatSize(qint64 bytes);
     static QString formatTime(qint64 ms);
 
 private:
+    QVariant thumbnailFor(const QJsonObject &o, const QModelIndex &idx) const;   // 异步缩略图
     QJsonArray m_files;
+    QuarkApi *m_api = nullptr;
+    mutable QHash<QString, QImage> m_thumbs;     // fid → 已加载缩略图
+    mutable QSet<QString> m_thumbPending;        // 已发起请求（防重复）
 };
