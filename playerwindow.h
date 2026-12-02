@@ -37,7 +37,7 @@ class PlayerWindow : public QWidget {
 public:
     PlayerWindow(const QString &title, const QList<PlayStream> &streams, int initialIndex,
                  const QString &userAgent, const QList<CloudSubtitle> &cloudSubs,
-                 QuarkApi *api, QWidget *parent = nullptr);
+                 QuarkApi *api, double resumeAt = -1, QWidget *parent = nullptr);
     ~PlayerWindow() override;
 
 protected:
@@ -54,6 +54,7 @@ private:
     // ---- 分辨率 / 字幕 ----
     void showResolutionMenu();
     void showSubtitleMenu();
+    void showSpeedMenu();                     // 倍速 0.5x~2x
     void switchStream(int index);
     void loadCloudSubtitle(int index);        // 下载（或复用缓存）+ sub-add
     void loadLocalSubtitle();
@@ -72,6 +73,8 @@ private:
     QString m_lastLocalSub;                    // 用户最后选择的本地字幕
     QStringList m_tempSubs;                    // 临时字幕文件，析构时清理
     double m_pendingSeek = -1;                 // 切流后的恢复点（-1=无）
+    double m_resumeAt = -1;                    // 云端上次播放进度（首播恢复一次）
+    bool m_resumeApplied = false;
     bool m_pendingPause = false;
     bool m_autoSubTried = false;               // 每次文件加载后自动字幕只试一次
 
@@ -81,7 +84,9 @@ private:
     QLabel *m_timeLabel = nullptr;
     QPushButton *m_pauseBtn = nullptr;
     QPushButton *m_subBtn = nullptr;
+    QPushButton *m_speedBtn = nullptr;
     QPushButton *m_resBtn = nullptr;
+    double m_speed = 1.0;
     QSlider *m_seek = nullptr;
     QTimer *m_eventTimer = nullptr;
     double m_duration = 0;

@@ -2,6 +2,7 @@
 #include "quarkapi.h"
 
 #include <QCoreApplication>
+#include <QImage>
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
@@ -282,7 +283,7 @@ void QuarkApi::exchangeServiceTicket(const QString &ticket,
                });
 }
 
-void QuarkApi::fetchAccountInfo(std::function<void(bool ok, const QString &name)> cb)
+void QuarkApi::fetchAccountInfo(std::function<void(bool, const QString &, const QString &)> cb)
 {
     m_http.get(buildUrl(PanHost, u"/account/info"_s, {}), browserHeaders(false),
                [this, cb](const HttpResult &r) {
@@ -293,7 +294,8 @@ void QuarkApi::fetchAccountInfo(std::function<void(bool ok, const QString &name)
                    QString name = data.value(u"nickname"_s).toString();
                    if (name.isEmpty())
                        name = data.value(u"mobilekps"_s).toString();   // 脱敏手机号兜底
-                   cb(r.status == 200 && !name.isEmpty(), name);
+                   cb(r.status == 200 && !name.isEmpty(), name,
+                      data.value(u"avatarUri"_s).toString());
                });
 }
 
@@ -350,20 +352,21 @@ void QuarkApi::fetchMember(Callback cb)
 }
 
 void QuarkApi::fetchFileList(const QString &pdirFid,
-                             std::function<void(bool, const QJsonArray &, const QString &)> cb)
+                             std::function<void(bool, const QJsonArray &, const QString &)> cb,
+                             const QString &sort)
 {
     constexpr int kPageSize = 50;
     constexpr int kMaxPages = 200;
     auto *acc = new QJsonArray;                       // 累积结果
     int page = 1;
     auto next = std::make_shared<std::function<void()>>();
-    *next = [this, pdirFid, cb, acc, page, next]() mutable {
+    *next = [this, pdirFid, cb, acc, page, next, sort]() mutable {
         QUrlQuery q;
         q.addQueryItem(u"pdir_fid"_s, pdirFid);
         q.addQueryItem(u"_page"_s, QString::number(page));
         q.addQueryItem(u"_size"_s, QString::number(kPageSize));
         q.addQueryItem(u"_fetch_total"_s, u"1"_s);
-        q.addQueryItem(u"_sort"_s, u"file_type:asc,file_name:asc"_s);
+        q.addQueryItem(u"_sort"_s, sort);
         send(DriveHost, u"/1/clouddrive/file/sort"_s, q, {},
              [cb, acc, page, next](const ApiResult &r) mutable {
                  if (!r.ok) {
@@ -418,6 +421,16 @@ void QuarkApi::downloadToFile(const QString &fid, const QString &filePath,
     });
 }
 
+void QuarkApi::downloadImage(const QUrl &url, std::function<void(const QImage &)> cb)
+{
+    m_http.get(url, browserHeaders(false), [cb](const HttpResult &r) {
+        QImage img;
+        if (r.status == 200)
+            img.loadFromData(r.body);
+        cb(img);
+    });
+}
+
 void QuarkApi::createFolder(const QString &pdirFid, const QString &name, Callback cb)
 {
     send(DriveHost, u"/1/clouddrive/file"_s, {},
@@ -449,6 +462,30 @@ void QuarkApi::fetchTask(const QString &taskId, Callback cb)
     q.addQueryItem(u"task_id"_s, taskId);
     q.addQueryItem(u"retry_count"_s, u"3"_s);
     send(DriveHost, u"/1/clouddrive/task"_s, q, {}, std::move(cb));
+}
+
+void QuarkApi::moveFiles(const QStringList &fids, const QString &toPdirFid, Callback cb)
+{
+    QJsonArray arr;
+    for (const QString &f : fids) arr.append(f);
+    send(DriveHost, u"/1/clouddrive/file/move"_s, {},
+         QJsonObject{{u"action_type"_s, 1},
+                     {u"filelist"_s, arr},
+                     {u"to_pdir_fid"_s, toPdirFid},
+                     {u"exclude_fids"_s, QJsonArray()}},
+         std::move(cb));
+}
+
+void QuarkApi::copyFiles(const QStringList &fids, const QString &toPdirFid, Callback cb)
+{
+    QJsonArray arr;
+    for (const QString &f : fids) arr.append(f);
+    send(DriveHost, u"/1/clouddrive/file/copy"_s, {},
+         QJsonObject{{u"action_type"_s, 1},
+                     {u"filelist"_s, arr},
+                     {u"to_pdir_fid"_s, toPdirFid},
+                     {u"exclude_fids"_s, QJsonArray()}},
+         std::move(cb));
 }
 
 void QuarkApi::fetchPlayInfo(const QString &fid,

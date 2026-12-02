@@ -37,8 +37,9 @@ static QString fmtTime(double s)
 PlayerWindow::PlayerWindow(const QString &title, const QList<PlayStream> &streams,
                            int initialIndex, const QString &userAgent,
                            const QList<CloudSubtitle> &cloudSubs, QuarkApi *api,
-                           QWidget *parent)
-    : QWidget(parent), m_title(title), m_streams(streams), m_cloudSubs(cloudSubs), m_api(api)
+                           double resumeAt, QWidget *parent)
+    : QWidget(parent), m_title(title), m_streams(streams), m_cloudSubs(cloudSubs), m_api(api),
+      m_resumeAt(resumeAt)
 {
     m_userAgent = userAgent;
     setWindowTitle(title + u" - 夸克网盘"_s);
@@ -104,6 +105,9 @@ void PlayerWindow::setupUi()
     m_subBtn = new QPushButton(u"字幕 ▾"_s);
     connect(m_subBtn, &QPushButton::clicked, this, &PlayerWindow::showSubtitleMenu);
 
+    m_speedBtn = new QPushButton(u"倍速 ▾"_s);
+    connect(m_speedBtn, &QPushButton::clicked, this, &PlayerWindow::showSpeedMenu);
+
     const QString res = m_streams.value(m_currentStream).resolution;
     m_resBtn = new QPushButton((res.isEmpty() ? u"画质 ▾"_s : res + u" ▾"_s));
     if (m_streams.size() <= 1)
@@ -131,6 +135,7 @@ void PlayerWindow::setupUi()
     bl->addWidget(m_seek, 1);
     bl->addWidget(m_timeLabel);
     bl->addWidget(m_subBtn);
+    bl->addWidget(m_speedBtn);
     bl->addWidget(m_resBtn);
     root->addWidget(bar);
 }
@@ -178,6 +183,14 @@ void PlayerWindow::startWithLibmpv(const QString &url, const QString &userAgent)
                     if (m_pendingPause)
                         mpv_set_property_string(m_mpv, "pause", "yes");
                     m_pendingSeek = -1;
+                }
+                // 云端上次进度：只在首播恢复一次（切流走 m_pendingSeek）
+                if (!m_resumeApplied && m_resumeAt > 1) {
+                    m_resumeApplied = true;
+                    const QByteArray pos = QByteArray::number(m_resumeAt, 'f', 3);
+                    const char *seekCmd[] = {"seek", pos.constData(), "absolute", "exact", nullptr};
+                    mpv_command(m_mpv, seekCmd);
+                    m_timeLabel->setText(u"已恢复到上次进度 "_s + fmtTime(m_resumeAt));
                 }
                 // 字幕：优先用户选过的，其次同名自动匹配
                 if (!m_autoSubTried) {
@@ -391,6 +404,28 @@ QList<PlayerWindow::SubTrack> PlayerWindow::subTracks() const
     return out;
 }
 #endif
+
+// 倍速菜单：mpv 的 speed 属性跨 loadfile 保持，无需切流重设
+void PlayerWindow::showSpeedMenu()
+{
+#ifdef HAVE_MPV
+    if (!m_mpv) return;
+    QMenu menu(this);
+    const QList<double> speeds = {0.5, 0.75, 1.0, 1.25, 1.5, 2.0};
+    for (double s : speeds) {
+        QAction *a = menu.addAction(u"%1x"_s.arg(s));
+        a->setCheckable(true);
+        a->setChecked(qAbs(s - m_speed) < 0.01);
+        connect(a, &QAction::triggered, this, [this, s]() {
+            m_speed = s;
+            double v = s;
+            mpv_set_property(m_mpv, "speed", MPV_FORMAT_DOUBLE, &v);
+            m_speedBtn->setText(s == 1.0 ? u"倍速 ▾"_s : u"%1x ▾"_s.arg(s));
+        });
+    }
+    menu.exec(m_speedBtn->mapToGlobal(QPoint(0, m_speedBtn->height())));
+#endif
+}
 
 void PlayerWindow::showSubtitleMenu()
 {

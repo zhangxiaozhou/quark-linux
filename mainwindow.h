@@ -30,6 +30,8 @@ public:
 
 protected:
     void closeEvent(QCloseEvent *e) override;
+    void dragEnterEvent(QDragEnterEvent *e) override;   // 拖文件/文件夹进窗口即上传
+    void dropEvent(QDropEvent *e) override;
 
 private slots:
     void refresh();
@@ -43,6 +45,8 @@ private slots:
     void downloadSelected();
     void playSelected();
     void uploadFiles();
+    void uploadFolder();                 // 递归上传整个文件夹（保持目录结构）
+    void uploadPaths(const QList<QPair<QString, bool>> &paths);   // 拖拽入口：本地路径+是否目录
     void chooseDownloadDir();
     void showAbout();
     void switchAccount();   // 切换账号:结束当前会话,回到扫码登录
@@ -64,7 +68,9 @@ private:
     void openEntry(const QJsonObject &o);
     void downloadEntries(const QList<QJsonObject> &entries);
     void playEntry(const QJsonObject &o);
+    void playAudioEntry(const QJsonObject &o);   // 音频：原始直链进播放器
     void waitTaskThenRefresh(const QString &taskId, const QString &what);
+    void moveCopySelected(bool move);   // 移动/复制选中项到别的目录（DirPickDialog 选目标）
     void refreshTransferView();
     void updateTransferRow(int row);
     QString stateText(const TransferItem *t) const;
@@ -91,7 +97,9 @@ private:
     QPushButton *m_navTransfers = nullptr;
     QPushButton *m_accountBtn = nullptr;
     QLabel *m_memberLabel = nullptr;     // 会员类型
+    QLabel *m_avatarLbl = nullptr;       // 圆形头像（加载成功才显示）
     QProgressBar *m_capacityBar = nullptr;
     QLabel *m_capacityLabel = nullptr;   // 已用 / 总量
     QString m_accountName;               // 昵称（account/info），空则显示"账号"
+    QString m_sort = QStringLiteral("file_type:asc,file_name:asc");   // 服务端排序参数
 };

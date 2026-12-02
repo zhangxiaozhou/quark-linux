@@ -6,6 +6,7 @@
 #include <QNetworkCookie>
 #include <QObject>
 #include <QTimer>
+#include <QUrl>
 #include <QUrlQuery>
 
 #include <functional>
@@ -57,18 +58,25 @@ public:
     void exchangeServiceTicket(const QString &ticket,
                                std::function<void(bool ok, const QString &err)> cb);
     // 账号昵称：GET pan.quark.cn/account/info（drive 的 /member 无昵称字段）
-    // cb(ok, 昵称或脱敏手机号)；仅现有登录 Cookie 即可访问
-    void fetchAccountInfo(std::function<void(bool ok, const QString &name)> cb);
+    // cb(ok, 昵称或脱敏手机号, 头像URL)；仅现有登录 Cookie 即可访问
+    void fetchAccountInfo(std::function<void(bool ok, const QString &name,
+                                             const QString &avatarUrl)> cb);
 
     // ---- 网盘 ----
     void fetchMember(Callback cb);
     void fetchFileList(const QString &pdirFid,
-                       std::function<void(bool ok, const QJsonArray &list, const QString &err)> cb);
+                       std::function<void(bool ok, const QJsonArray &list, const QString &err)> cb,
+                       const QString &sort = QStringLiteral("file_type:asc,file_name:asc"));
+    // 跨目录移动 / 复制（异步任务，返回 task_id 供 fetchTask 轮询）
+    void moveFiles(const QStringList &fids, const QString &toPdirFid, Callback cb);
+    void copyFiles(const QStringList &fids, const QString &toPdirFid, Callback cb);
     void fetchDownloadUrl(const QString &fid,
                           std::function<void(bool ok, const QString &url, const QString &err)> cb);
     // 下载文件到本地路径（取直链后流式落盘；字幕等小文件用，不走传输列表）
     void downloadToFile(const QString &fid, const QString &filePath,
                         std::function<void(bool ok, const QString &err)> cb);
+    // 直接下载图片 URL（头像等公开资源，不走网盘 fid 直链）
+    void downloadImage(const QUrl &url, std::function<void(const QImage &)> cb);
     void createFolder(const QString &pdirFid, const QString &name, Callback cb);
     void renameFile(const QString &fid, const QString &newName, Callback cb);
     void deleteFiles(const QStringList &fids, Callback cb);       // 异步任务

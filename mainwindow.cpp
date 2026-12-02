@@ -2,14 +2,20 @@
 #include "mainwindow.h"
 
 #include "filelistmodel.h"
+#include "dirpickdialog.h"
 #include "playerwindow.h"
 #include "quarkapi.h"
 #include "transfermanager.h"
 
 #include <QButtonGroup>
+#include <QComboBox>
 #include <QDir>
+#include <QDragEnterEvent>
+#include <QDropEvent>
 #include <QFileDialog>
+#include <QFileInfo>
 #include <QHBoxLayout>
+#include <QMimeData>
 #include <QHeaderView>
 #include <QInputDialog>
 #include <QJsonArray>
@@ -20,7 +26,10 @@
 #include <QLineEdit>
 #include <QMenu>
 #include <QMessageBox>
+#include <QPainter>
+#include <QPainterPath>
 #include <QProgressBar>
+#include <QProgressDialog>
 #include <QPushButton>
 #include <QShortcut>
 #include <QStackedWidget>
@@ -28,6 +37,7 @@
 #include <QStatusBar>
 #include <QStyle>
 #include <QTreeView>
+#include <functional>
 #include <QTreeWidget>
 #include <QVBoxLayout>
 
@@ -51,6 +61,7 @@ static bool isVideoEntry(const QJsonObject &o)
 MainWindow::MainWindow(QuarkApi *api, QWidget *parent)
     : QMainWindow(parent), m_api(api)
 {
+    setAcceptDrops(true);   // 拖文件/文件夹进窗口即上传
     m_transfers = new TransferManager(m_api, this);
     m_downloadDir = QStandardPaths::writableLocation(QStandardPaths::DownloadLocation);
     setupUi();
@@ -170,6 +181,11 @@ QWidget *MainWindow::setupSidebar()
     // 账号区：会员 + 容量 + 账号菜单
     m_memberLabel = new QLabel(u"…"_s);
     m_memberLabel->setStyleSheet(u"color:#6B7280; font-size:12px;"_s);
+    // 圆形头像（account/info 的 avatarUri；加载失败自动隐藏）
+    m_avatarLbl = new QLabel;
+    m_avatarLbl->setFixedSize(36, 36);
+    m_avatarLbl->setAlignment(Qt::AlignCenter);
+    m_avatarLbl->hide();
     m_capacityBar = new QProgressBar;
     m_capacityBar->setObjectName(u"capBar"_s);
     m_capacityBar->setTextVisible(false);
@@ -180,13 +196,33 @@ QWidget *MainWindow::setupSidebar()
     m_accountBtn->setObjectName(u"accountBtn"_s);
     connect(m_accountBtn, &QPushButton::clicked, this, &MainWindow::showAccountMenu);
 
-    // 昵称来自 pan.quark.cn/account/info（drive /member 无此字段），失败保持"账号"
-    m_api->fetchAccountInfo([this](bool ok, const QString &name) {
-        if (!ok) return;
-        m_accountName = name;
-        updateAccountBtn();
+    // 昵称+头像来自 pan.quark.cn/account/info（drive /member 无此字段），失败保持"账号"
+    m_api->fetchAccountInfo([this](bool ok, const QString &name, const QString &avatarUrl) {
+        if (ok) {
+            m_accountName = name;
+            updateAccountBtn();
+        }
+        if (avatarUrl.isEmpty()) return;
+        m_api->downloadImage(QUrl(avatarUrl), [this](const QImage &im) {
+            if (im.isNull()) return;
+            QPixmap pm = QPixmap::fromImage(im)
+                             .scaled(72, 72, Qt::KeepAspectRatioByExpanding,
+                                     Qt::SmoothTransformation);
+            QPixmap round(72, 72);
+            round.fill(Qt::transparent);
+            QPainter p(&round);
+            p.setRenderHint(QPainter::Antialiasing);
+            QPainterPath path;
+            path.addEllipse(0, 0, 72, 72);
+            p.setClipPath(path);
+            p.drawPixmap(0, 0, pm);
+            p.end();
+            m_avatarLbl->setPixmap(round);
+            m_avatarLbl->show();
+        });
     });
 
+    lay->addWidget(m_avatarLbl);
     lay->addWidget(m_memberLabel);
     lay->addWidget(m_capacityBar);
     lay->addWidget(m_capacityLabel);
@@ -237,6 +273,37 @@ QWidget *MainWindow::setupTopBar()
     refreshBtn->setFlat(true);
     connect(refreshBtn, &QPushButton::clicked, this, &MainWindow::refresh);
 
+    // 排序：字段下拉 + 升/降序切换（服务端 _sort，目录恒在前）
+    auto *sortField = new QComboBox;
+    sortField->addItem(u"按名称"_s);
+    sortField->addItem(u"按大小"_s);
+    sortField->addItem(u"按时间"_s);
+    auto *sortOrder = new QPushButton(u"↑"_s);
+    sortOrder->setObjectName(u"iconBtn"_s);
+    sortOrder->setToolTip(u"升序/降序"_s);
+    sortOrder->setFlat(true);
+    auto applySort = [this, sortField, sortOrder]() {
+        const QString dir = sortOrder->text() == QStringLiteral("↑") ? QStringLiteral("asc")
+                                                                    : QStringLiteral("desc");
+        QString field;
+        switch (sortField->currentIndex()) {
+        case 0:  field = u"file_name"_s; break;
+        case 1:  field = u"file_size"_s; break;
+        default: field = u"updated_at"_s; break;
+        }
+        // 名称以外的排序也把类型放前面，保持目录在前文件在后
+        m_sort = field == u"file_name"
+            ? u"file_type:asc,file_name:%1"_s.arg(dir)
+            : u"file_type:asc,%1:%2"_s.arg(field, dir);
+        refresh();
+    };
+    connect(sortField, &QComboBox::currentIndexChanged, sortOrder, [applySort](int) { applySort(); });
+    connect(sortOrder, &QPushButton::clicked, sortOrder, [sortOrder, applySort]() {
+        sortOrder->setText(sortOrder->text() == QStringLiteral("↑") ? QStringLiteral("↓")
+                                                                    : QStringLiteral("↑"));
+        applySort();
+    });
+
     auto *newFolderBtn = new QPushButton(u"新建文件夹"_s);
     newFolderBtn->setObjectName(u"toolBtn"_s);
     connect(newFolderBtn, &QPushButton::clicked, this, &MainWindow::newFolder);
@@ -249,13 +316,20 @@ QWidget *MainWindow::setupTopBar()
     uploadBtn->setObjectName(u"primaryBtn"_s);
     connect(uploadBtn, &QPushButton::clicked, this, &MainWindow::uploadFiles);
 
+    auto *uploadDirBtn = new QPushButton(u"传文件夹"_s);
+    uploadDirBtn->setObjectName(u"toolBtn"_s);
+    connect(uploadDirBtn, &QPushButton::clicked, this, &MainWindow::uploadFolder);
+
     lay->addWidget(back);
     lay->addWidget(m_crumbLabel);
     lay->addStretch(1);
     lay->addWidget(m_search);
     lay->addWidget(refreshBtn);
+    lay->addWidget(sortField);
+    lay->addWidget(sortOrder);
     lay->addWidget(newFolderBtn);
     lay->addWidget(dlBtn);
+    lay->addWidget(uploadDirBtn);
     lay->addWidget(uploadBtn);
     return bar;
 }
@@ -457,7 +531,7 @@ void MainWindow::refresh()
             }
             qWarning() << "[selftest] QUARK_PLAY: no video matched" << autoPlay;
         }
-    });
+    }, m_sort);
     // 用户信息 → 侧边栏账号区
     m_api->fetchMember([this](const ApiResult &r) {
         if (r.ok) updateAccountArea(r.data);
@@ -517,6 +591,19 @@ void MainWindow::onActivated(const QModelIndex &idx)
     openEntry(o);
 }
 
+// 音频文件：转码服务不管音频，走原始文件直链播放
+static bool isAudioEntry(const QJsonObject &o)
+{
+    if (o.value(u"dir"_s).toBool()) return false;
+    if (o.value(u"format_type"_s).toString().startsWith(u"audio"_s)) return true;
+    static const QStringList exts = {u".mp3"_s, u".flac"_s, u".wav"_s, u".ape"_s, u".m4a"_s,
+                                     u".aac"_s, u".ogg"_s, u".wma"_s, u".opus"_s};
+    const QString name = o.value(u"file_name"_s).toString();
+    for (const QString &e : exts)
+        if (name.endsWith(e, Qt::CaseInsensitive)) return true;
+    return false;
+}
+
 void MainWindow::openEntry(const QJsonObject &o)
 {
     if (o.value(u"dir"_s).toBool()) {
@@ -525,6 +612,8 @@ void MainWindow::openEntry(const QJsonObject &o)
     }
     if (isVideoEntry(o))
         playEntry(o);
+    else if (isAudioEntry(o))
+        playAudioEntry(o);
     else
         downloadEntries({o});
 }
@@ -550,6 +639,9 @@ void MainWindow::onContextMenu(const QPoint &pos)
     connect(menu.addAction(u"下载到本地…"_s), &QAction::triggered,
             this, &MainWindow::downloadSelected);
     menu.addSeparator();
+    connect(menu.addAction(u"移动到…"_s), &QAction::triggered, this, [this]() { moveCopySelected(true); });
+    connect(menu.addAction(u"复制到…"_s), &QAction::triggered, this, [this]() { moveCopySelected(false); });
+    menu.addSeparator();
     if (single)
         connect(menu.addAction(u"重命名…"_s), &QAction::triggered, this, &MainWindow::doRename);
     connect(menu.addAction(u"删除"_s), &QAction::triggered, this, &MainWindow::doDelete);
@@ -565,6 +657,38 @@ void MainWindow::newFolder()
         if (!r.ok) QMessageBox::warning(this, u"新建失败"_s, r.error);
         refresh();
     });
+}
+
+// 移动/复制选中项：DirPickDialog 选目标目录（不能移进自身或其子目录——
+// 服务端会拒绝，这里只挡最直接的"移到当前所在目录"无意义操作）
+void MainWindow::moveCopySelected(bool move)
+{
+    const auto sel = selectedEntries();
+    if (sel.isEmpty()) return;
+    QStringList fids, names;
+    for (const auto &o : sel) {
+        fids << o.value(u"fid"_s).toString();
+        names << o.value(u"file_name"_s).toString();
+    }
+    const QString curFid = m_path.last().fid;
+
+    DirPickDialog dlg(m_api, curFid, m_path.last().name, this);
+    if (dlg.exec() != QDialog::Accepted) return;
+    if (dlg.selectedFid() == curFid) return;   // 目标=当前目录，无事可做
+
+    const QString what = move ? u"移动"_s : u"复制"_s;
+    auto done = [this, what, move, fids, dest = dlg.selectedFid()](const ApiResult &r) {
+        if (!r.ok) {
+            QMessageBox::warning(this, what + u"失败"_s, r.error);
+            return;
+        }
+        waitTaskThenRefresh(r.data.value(u"task_id"_s).toString(), what);
+    };
+    if (move)
+        m_api->moveFiles(fids, dlg.selectedFid(), done);
+    else
+        m_api->copyFiles(fids, dlg.selectedFid(), done);
+    Q_UNUSED(names);
 }
 
 void MainWindow::doRename()
@@ -696,8 +820,28 @@ void MainWindow::playEntry(const QJsonObject &o)
             QMessageBox::warning(this, u"播放失败"_s, u"未找到可播放的流"_s);
             return;
         }
+        // 上次播放进度（云同步）：官方播放器播过会记录在 last_play_info.time
+        const double resumeAt = data.value(u"last_play_info"_s).toObject().value(u"time"_s).toDouble();
         auto *player = new PlayerWindow(name, streams, initial, m_api->userAgent(),
-                                        subs, m_api);
+                                        subs, m_api, resumeAt);
+        player->show();
+    });
+}
+
+// 音频：无转码流，用 download 直链 + 登录 Cookie 直接喂 mpv
+void MainWindow::playAudioEntry(const QJsonObject &o)
+{
+    const QString fid = o.value(u"fid"_s).toString();
+    const QString name = o.value(u"file_name"_s).toString();
+    statusBar()->showMessage(u"正在获取播放地址…"_s, 3000);
+    m_api->fetchDownloadUrl(fid, [this, name](bool ok, const QString &url, const QString &err) {
+        if (!ok) {
+            QMessageBox::warning(this, u"播放失败"_s, err);
+            return;
+        }
+        QList<PlayStream> streams;
+        streams.append({u"原始"_s, url});
+        auto *player = new PlayerWindow(name, streams, 0, m_api->userAgent(), {}, m_api);
         player->show();
     });
 }
@@ -715,6 +859,95 @@ void MainWindow::uploadFiles()
     if (files.isEmpty()) return;
     for (const QString &f : files)
         m_transfers->enqueueUpload(f, m_path.last().fid);
+}
+
+// 文件夹上传：递归建远端目录（mkdir 响应带 fid），再逐文件入队
+void MainWindow::uploadFolder()
+{
+    const QString dir = QFileDialog::getExistingDirectory(this, u"选择要上传的文件夹"_s,
+                                                          QDir::homePath());
+    if (dir.isEmpty()) return;
+    uploadPaths({{dir, true}});
+}
+
+// 拖拽/文件夹上传共用入口。同步链：逐个 mkdir（可能几百 ms），
+// 量大时用进度对话框挡住重复触发
+void MainWindow::uploadPaths(const QList<QPair<QString, bool>> &paths)
+{
+    const QString baseFid = m_path.last().fid;
+    struct Ctx { QList<QPair<QString, bool>> remaining;   // 待处理本地路径（dir 标记）
+                 QString parentFid;                        // 当前远端父目录
+                 QString rel;                              // 当前相对路径（显示用）
+                 QList<QPair<QString, QString>> files;     // <本地文件, 远端fid>
+    };
+    auto *ctx = new Ctx{{paths}, baseFid, {}, {}};
+
+    auto *dlg = new QProgressDialog(u"正在创建目录结构…"_s, QString(), 0, 0, this);
+    dlg->setWindowModality(Qt::WindowModal);
+    dlg->setMinimumDuration(300);
+
+    // step(): 处理 ctx->remaining 队首；目录→mkdir 后展开子项，文件→收集
+    std::function<void()> step;
+    step = [this, ctx, dlg, &step]() {
+        if (ctx->remaining.isEmpty()) {
+            dlg->reset(); dlg->deleteLater();
+            for (const auto &f : ctx->files)
+                m_transfers->enqueueUpload(f.first, f.second);
+            statusBar()->showMessage(u"已加入 %1 个上传任务"_s.arg(ctx->files.size()), 4000);
+            delete ctx;
+            return;
+        }
+        const auto [path, isDir] = ctx->remaining.takeFirst();
+        if (!isDir) {
+            ctx->files.append({path, ctx->parentFid});
+            step();
+            return;
+        }
+        const QString name = QFileInfo(path).fileName();
+        ctx->rel = name;
+        dlg->setLabelText(u"创建目录 %1…"_s.arg(name));
+        m_api->createFolder(ctx->parentFid, name, [this, ctx, dlg, &step, path, name]
+                            (const ApiResult &r) {
+            QString fid = r.data.value(u"fid"_s).toString();
+            if (!r.ok) {
+                dlg->reset(); dlg->deleteLater();
+                QMessageBox::warning(this, u"上传"_s, u"创建目录失败："_s + r.error);
+                delete ctx;
+                return;
+            }
+            if (fid.isEmpty()) {   // 兜底：响应未带 fid（理论不发生），跳过该子树
+                QMessageBox::warning(this, u"上传"_s, u"创建目录 %1 未返回 fid，已跳过"_s.arg(name));
+                step();
+                return;
+            }
+            ctx->parentFid = fid;
+            QDir d(path);
+            for (const QFileInfo &e : d.entryInfoList(QDir::AllEntries | QDir::NoDotAndDotDot,
+                                                      QDir::DirsFirst))
+                ctx->remaining.prepend({e.absoluteFilePath(), e.isDir()});
+            step();
+        });
+    };
+    step();
+}
+
+void MainWindow::dragEnterEvent(QDragEnterEvent *e)
+{
+    if (e->mimeData()->hasUrls())
+        e->acceptProposedAction();
+}
+
+void MainWindow::dropEvent(QDropEvent *e)
+{
+    QList<QPair<QString, bool>> paths;
+    for (const QUrl &u : e->mimeData()->urls()) {
+        if (!u.isLocalFile()) continue;
+        const QString p = u.toLocalFile();
+        paths.append({p, QFileInfo(p).isDir()});
+    }
+    if (paths.isEmpty()) return;
+    e->acceptProposedAction();
+    uploadPaths(paths);
 }
 
 void MainWindow::chooseDownloadDir()
