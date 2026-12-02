@@ -202,13 +202,14 @@ static int runRecycleProbe(int argc, char **argv)
     };
     // 稳定化：连续两次列表一致才认为异步任务落地（最多 ~20s）
     auto stableRec = [&](QJsonArray &out) {
+        wait(3500);   // 先给异步任务落地时间，避免把"未生效"误判为"无操作"
         QStringList prev; bool have = false;
-        for (int i = 0; i < 10; ++i) {
+        for (int i = 0; i < 8; ++i) {
             fetchRec(out);
             const QStringList cur = idsOf(out);
             if (have && cur == prev) return;
             prev = cur; have = true;
-            wait(2000);
+            wait(1500);
         }
     };
     auto pollTask = [&](const QString &tid) {
@@ -251,12 +252,18 @@ static int runRecycleProbe(int argc, char **argv)
     auto makeSandbox = [&](QString &n1, QString &n2, QString &rid1, QString &rid2,
                            QString &fid1, QString &fid2) -> bool {
         QJsonArray lc; stableRec(lc);
-        for (const auto &v : lc)
-            if (!v.toObject().value(u"file_name"_s).toString().startsWith(u"qprobe-"_s))
-                return false;
+        for (const auto &v : lc) {
+            const QString nm = v.toObject().value(u"file_name"_s).toString();
+            qWarning() << "PROBE sandbox entry:" << nm;
+            const bool scratch = nm.startsWith(u"qprobe-"_s) || nm.startsWith(u"quark-selftest"_s)
+                              || nm.startsWith(u"selftest-"_s) || nm.endsWith(u"-改名"_s)
+                              || QRegularExpression(u"^[0-9a-f]{32}-"_s).match(nm).hasMatch();
+            if (!scratch) { qWarning() << "PROBE sandbox reject non-scratch"; return false; }
+        }
         if (!lc.isEmpty()) {
             rawOp(u"remove"_s, 1, {}, {});
             stableRec(lc);
+            qWarning() << "PROBE after purge n=" << lc.size();
             if (!lc.isEmpty()) { qWarning() << "PROBE purge failed"; return false; }
         }
         const qint64 ts = QDateTime::currentMSecsSinceEpoch() % 1000000;
@@ -272,36 +279,26 @@ static int runRecycleProbe(int argc, char **argv)
         }
         return !rid1.isEmpty() && !rid2.isEmpty();
     };
-    // 字段名实测：filelist 疑似被忽略（mode0 恒无操作/mode1 恒全选）
+    // 关键假设：select_mode=1 = 全选减 exclude_fids（fid）；exclude 空/类型错=全选=误删根因
     auto testOp = [&](const QString &kind) -> int {
-        const QList<QJsonObject> bodies = {
-            QJsonObject{{u"select_mode"_s, 0}, {u"fid_list"_s, QJsonArray{}}},
-            QJsonObject{{u"select_mode"_s, 0}, {u"fids"_s, QJsonArray{}}},
-            QJsonObject{{u"select_mode"_s, 0}, {u"record_ids"_s, QJsonArray{}}},
-            QJsonObject{{u"select_mode"_s, 0}, {u"record_id_list"_s, QJsonArray{}}},
-            QJsonObject{{u"select_mode"_s, 1}, {u"fid_list"_s, QJsonArray{}}},
-            QJsonObject{{u"select_mode"_s, 2}, {u"filelist"_s, QJsonArray{}}},
-            QJsonObject{{u"select_mode"_s, 2}, {u"fid_list"_s, QJsonArray{}}},
-            QJsonObject{{u"select_mode"_s, 2}, {u"record_ids"_s, QJsonArray{}}},
-            QJsonObject{{u"select_mode"_s, 3}, {u"filelist"_s, QJsonArray{}}},
-        };
-        for (int bi = 0; bi < bodies.size(); ++bi) {
+        for (int bi = 0; bi < 3; ++bi) {
             QString n1, n2, rid1, rid2, fid1, fid2;
             if (!makeSandbox(n1, n2, rid1, rid2, fid1, fid2)) {
                 qWarning() << "PROBE" << kind << "sandbox unavailable"; return -1;
             }
-            QJsonObject body = bodies[bi];
-            QString key;
-            for (const QString &k : body.keys())
-                if (k != u"select_mode"_s) { key = k; break; }
-            const bool useRec = key.contains(u"record"_s);
-            body[key] = QJsonArray{useRec ? rid1 : fid1};
+            QJsonObject body;
+            if (bi == 0)
+                body = QJsonObject{{u"select_mode"_s, 0}, {u"filelist"_s, QJsonArray{fid1}}};
+            else if (bi == 1)
+                body = QJsonObject{{u"select_mode"_s, 0}, {u"filelist"_s, QJsonArray{rid1}}};
+            else
+                body = QJsonObject{{u"select_mode"_s, 0}, {u"fid_list"_s, QJsonArray{fid1}}};
             QEventLoop l; bool ok = false; QString tid;
             api.recycleOpBody(kind, body, [&](const ApiResult &r) {
                 ok = r.ok; tid = r.data.value(u"task_id"_s).toString(); l.quit();
             });
             l.exec();
-            if (!ok) { qWarning() << "PROBE" << kind << "body" << bi << key << "op failed"; continue; }
+            if (!ok) { qWarning() << "PROBE" << kind << "body" << bi << "op failed"; continue; }
             pollTask(tid);
             QJsonArray lr; stableRec(lr);
             bool g1 = true, g2 = true;
@@ -310,8 +307,7 @@ static int runRecycleProbe(int argc, char **argv)
                 if (nm == n1) g1 = false;
                 if (nm == n2) g2 = false;
             }
-            qWarning() << "PROBE" << kind << "body" << bi << key
-                       << "mode" << body.value(u"select_mode"_s).toInt()
+            qWarning() << "PROBE" << kind << "body" << bi
                        << "left=" << lr.size() << "g1=" << g1 << "g2=" << g2;
             if (lr.size() == 1 && g1 && !g2) return bi;
         }
@@ -329,12 +325,73 @@ static int runRecycleProbe(int argc, char **argv)
     return 0;
 }
 
+// 清理探针/自检残留：根目录 scratch 删进回收站，再全选清空回收站（仅当全为测试产物）
+static int runRecycleClean(int argc, char **argv)
+{
+    QCoreApplication app(argc, argv);
+    QCoreApplication::setApplicationName(u"quark-linux"_s);
+    QCoreApplication::setOrganizationName(u"quark-linux"_s);
+    QuarkApi api;
+    if (!api.loadSession()) { qWarning() << "CLEAN no session"; return 1; }
+    auto wait = [](int ms) { QEventLoop l; QTimer::singleShot(ms, &l, &QEventLoop::quit); l.exec(); };
+    auto isScratch = [](const QString &nm) {
+        return nm.startsWith(u"qprobe-"_s) || nm.startsWith(u"quark-selftest"_s)
+            || nm.startsWith(u"selftest-"_s) || nm.endsWith(u"-改名"_s)
+            || QRegularExpression(u"^[0-9a-f]{32}-"_s).match(nm).hasMatch();
+    };
+    QEventLoop rl; QJsonArray root;
+    api.fetchFileList(u"0"_s, [&](bool, const QJsonArray &l, const QString &) { root = l; rl.quit(); });
+    rl.exec();
+    QStringList fids;
+    for (const auto &v : root) {
+        const QJsonObject o = v.toObject();
+        if (isScratch(o.value(u"file_name"_s).toString())) fids << o.value(u"fid"_s).toString();
+    }
+    qWarning() << "CLEAN root scratch:" << fids.size();
+    if (!fids.isEmpty()) {
+        QEventLoop l; QString tid;
+        api.deleteFiles(fids, [&](const ApiResult &r) { tid = r.data.value(u"task_id"_s).toString(); l.quit(); });
+        l.exec();
+        for (int i = 0; i < 20 && !tid.isEmpty(); ++i) {
+            QEventLoop l2; int st = -1;
+            api.fetchTask(tid, [&](const ApiResult &r) { st = r.data.value(u"status"_s).toInt(); l2.quit(); });
+            l2.exec(); if (st == 2) break; wait(500);
+        }
+    }
+    wait(3000);
+    QEventLoop rl2; QJsonArray rec;
+    api.fetchRecycleList(1, 200, [&](bool, const QJsonArray &l, qint64, const QString &) { rec = l; rl2.quit(); });
+    rl2.exec();
+    bool allScratch = !rec.isEmpty();
+    for (const auto &v : rec)
+        if (!isScratch(v.toObject().value(u"file_name"_s).toString())) allScratch = false;
+    qWarning() << "CLEAN recycle n=" << rec.size() << "allScratch=" << allScratch;
+    if (allScratch) {
+        QEventLoop l; QString tid;
+        api.recycleOpRaw(u"remove"_s, 1, {}, {}, [&](const ApiResult &r) { tid = r.data.value(u"task_id"_s).toString(); l.quit(); });
+        l.exec();
+        for (int i = 0; i < 20 && !tid.isEmpty(); ++i) {
+            QEventLoop l2; int st = -1;
+            api.fetchTask(tid, [&](const ApiResult &r) { st = r.data.value(u"status"_s).toInt(); l2.quit(); });
+            l2.exec(); if (st == 2) break; wait(500);
+        }
+        wait(3000);
+        QEventLoop rl3; QJsonArray rec2;
+        api.fetchRecycleList(1, 200, [&](bool, const QJsonArray &l, qint64, const QString &) { rec2 = l; rl3.quit(); });
+        rl3.exec();
+        qWarning() << "CLEAN final recycle n=" << rec2.size();
+    }
+    return 0;
+}
+
 int main(int argc, char *argv[])
 {
     if (argc > 1 && QByteArray(argv[1]) == "--selftest")
         return runSelfTest(argc, argv);
     if (argc > 1 && QByteArray(argv[1]) == "--recycle-probe")
         return runRecycleProbe(argc, argv);
+    if (argc > 1 && QByteArray(argv[1]) == "--recycle-clean")
+        return runRecycleClean(argc, argv);
     QApplication app(argc, argv);
     QApplication::setApplicationName(u"quark-linux"_s);
     QApplication::setOrganizationName(u"quark-linux"_s);
