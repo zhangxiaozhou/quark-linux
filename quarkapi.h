@@ -85,6 +85,11 @@ public:
     // 直接下载图片 URL（缩略图/头像/看图器）。**必须传原始 QString**：
     // 过 QUrl::toString() 会二次编码破坏 quark 直链的签名参数
     void downloadImage(const QString &url, std::function<void(const QImage &)> cb);
+    // 文档预览：POST /1/clouddrive/doc/preview_image {fid}
+    // → data.page_images[{page,img_url,page_width,page_height}] + trans_status(SUCCESS/RUNNING)
+    void fetchDocPreviewPages(const QString &fid,
+        std::function<void(bool ok, const QJsonArray &pages, const QString &status,
+                           const QString &err)> cb);
     // 缩略图：/file/{video/,}thumbnail → 302 CDN（webp/png），需登录 Cookie 跟随
     // kind: "video" 走 video/thumbnail，"image" 走 thumbnail
     void fetchThumbnail(const QString &fid, const QString &kind,

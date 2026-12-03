@@ -481,6 +481,18 @@ void QuarkApi::downloadImage(const QString &url, std::function<void(const QImage
 
 // 缩略图：两跳——drive-pc 返回 302 到 CDN，CDN 校验登录 Cookie（同视频 CDN）。
 // curl 已设跟随重定向，Cookie 头全程携带
+void QuarkApi::fetchDocPreviewPages(const QString &fid,
+    std::function<void(bool, const QJsonArray &, const QString &, const QString &)> cb)
+{
+    send(DriveHost, u"/1/clouddrive/doc/preview_image"_s, {},
+         QJsonObject{{u"fid"_s, fid}},
+         [cb](const ApiResult &r) {
+             if (!r.ok) { cb(false, {}, {}, r.error); return; }
+             cb(true, r.data.value(u"page_images"_s).toArray(),
+                r.data.value(u"trans_status"_s).toString(), QString());
+         });
+}
+
 void QuarkApi::fetchThumbnail(const QString &fid, const QString &kind,
                               std::function<void(const QImage &)> cb)
 {

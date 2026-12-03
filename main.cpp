@@ -8,6 +8,7 @@
 using namespace Qt::StringLiterals;
 
 #include "mainwindow.h"
+#include "documentviewerdialog.h"
 #include "quarkapi.h"
 #include "curlhttp.h"
 #include "weblogindialog.h"
@@ -16,6 +17,7 @@ using namespace Qt::StringLiterals;
 #include <QCryptographicHash>
 #include <QDebug>
 #include <QFile>
+#include <QFileInfo>
 #include <QDir>
 #include <QDateTime>
 #include <QEventLoop>
@@ -612,10 +614,71 @@ static int runRecycleClean(int argc, char **argv)
     return 0;
 }
 
+// 通用上传探针（--upload-probe <本地文件>）：传到根目录，等完成，输出远端 fid。
+// 供文档预览等需要真实文件的接口实测使用。
+static int runUploadProbe(int argc, char **argv)
+{
+    if (argc < 3) { qWarning() << "usage: --upload-probe <localPath>"; return 2; }
+    QApplication app(argc, argv);
+    QCoreApplication::setApplicationName(u"quark-linux"_s);
+    QCoreApplication::setOrganizationName(u"quark-linux"_s);
+    QuarkApi api;
+    if (!api.loadSession()) { qWarning() << "UPLOAD no session"; return 1; }
+    MainWindow mw(&api);
+    const QString srcPath = QString::fromLocal8Bit(argv[2]);
+    const QFileInfo fi(srcPath);
+    if (!fi.isFile()) { qWarning() << "UPLOAD not a file:" << srcPath; return 1; }
+    QEventLoop ul;
+    QObject::connect(mw.transfers(), &TransferManager::allTransfersFinished, &ul, &QEventLoop::quit);
+    QTimer::singleShot(120000, &ul, &QEventLoop::quit);
+    mw.transfers()->enqueueUpload(srcPath, u"0"_s);
+    ul.exec();
+    const TransferItem *t = mw.transfers()->items().isEmpty() ? nullptr
+                                                             : mw.transfers()->items().first();
+    qWarning() << "UPLOAD state=" << (t ? int(t->state) : -1)
+               << "err=" << (t ? t->error : QString());
+    if (!t || t->state != TransferItem::Done) return 1;
+    QEventLoop rl; QJsonArray list;
+    api.fetchFileList(u"0"_s, [&](bool, const QJsonArray &l, const QString &) { list = l; rl.quit(); });
+    rl.exec();
+    QString fid;
+    for (const auto &v : list) {
+        const QJsonObject o = v.toObject();
+        if (o.value(u"file_name"_s).toString() == fi.fileName())
+            fid = o.value(u"fid"_s).toString();
+    }
+    qWarning() << "UPLOAD name=" << fi.fileName() << "fid=" << fid;
+    return fid.isEmpty() ? 1 : 0;
+}
+
+// 文档预览探针（--doc-probe <fid>）：直接打开查看器，12s 后截对话框退出
+static int runDocProbe(int argc, char **argv)
+{
+    if (argc < 3) { qWarning() << "usage: --doc-probe <fid>"; return 2; }
+    QApplication app(argc, argv);
+    QCoreApplication::setApplicationName(u"quark-linux"_s);
+    QCoreApplication::setOrganizationName(u"quark-linux"_s);
+    QuarkApi api;
+    if (!api.loadSession()) { qWarning() << "DOC no session"; return 1; }
+    DocumentViewerDialog dlg(&api, QString::fromLocal8Bit(argv[2]), u"doc-preview-probe"_s);
+    dlg.resize(900, 950);
+    dlg.show();
+    QTimer::singleShot(12000, &app, [&dlg]() {
+        dlg.grab().save(u"/tmp/doc_probe.png"_s);
+        qWarning() << "DOC screenshot saved";
+        qApp->quit();
+    });
+    return app.exec();
+}
+
 int main(int argc, char *argv[])
 {
     if (argc > 1 && QByteArray(argv[1]) == "--selftest")
         return runSelfTest(argc, argv);
+    if (argc > 1 && QByteArray(argv[1]) == "--upload-probe")
+        return runUploadProbe(argc, argv);
+    if (argc > 1 && QByteArray(argv[1]) == "--doc-probe")
+        return runDocProbe(argc, argv);
     if (argc > 1 && QByteArray(argv[1]) == "--recycle-probe")
         return runRecycleProbe(argc, argv);
     if (argc > 1 && QByteArray(argv[1]) == "--recycle-clean")

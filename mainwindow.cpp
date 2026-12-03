@@ -4,6 +4,7 @@
 #include "filelistmodel.h"
 #include "dirpickdialog.h"
 #include "imageviewerdialog.h"
+#include "documentviewerdialog.h"
 #include "sharedialog.h"
 #include "playerwindow.h"
 #include "quarkapi.h"
@@ -1023,6 +1024,25 @@ static bool isAudioEntry(const QJsonObject &o)
     return false;
 }
 
+// 文档预览：服务端转码成整页图片（PDF/Office/TXT 等）
+static bool isDocEntry(const QJsonObject &o)
+{
+    if (o.value(u"dir"_s).toBool()) return false;
+    const QString mime = o.value(u"format_type"_s).toString();
+    if (mime == u"application/pdf"_s || mime.startsWith(u"application/msword"_s)
+        || mime.startsWith(u"application/vnd.openxmlformats"_s)
+        || mime.startsWith(u"application/vnd.ms-"_s)
+        || mime.startsWith(u"text/plain"_s) || mime == u"application/rtf"_s)
+        return true;
+    static const QStringList exts = {u".pdf"_s, u".doc"_s, u".docx"_s, u".xls"_s, u".xlsx"_s,
+                                     u".ppt"_s, u".pptx"_s, u".txt"_s, u".md"_s, u".rtf"_s,
+                                     u".csv"_s, u".epub"_s};
+    const QString name = o.value(u"file_name"_s).toString();
+    for (const QString &e : exts)
+        if (name.endsWith(e, Qt::CaseInsensitive)) return true;
+    return false;
+}
+
 void MainWindow::openEntry(const QJsonObject &o)
 {
     if (o.value(u"dir"_s).toBool()) {
@@ -1035,11 +1055,21 @@ void MainWindow::openEntry(const QJsonObject &o)
         playAudioEntry(o);
     else if (isImageEntry(o))
         openImageViewer(o);
+    else if (isDocEntry(o))
+        openDocumentViewer(o);
     else
         downloadEntries({o});
 }
 
 // 图片查看器：收集当前列表的全部图片，双击项为起始
+void MainWindow::openDocumentViewer(const QJsonObject &o)
+{
+    auto *dlg = new DocumentViewerDialog(m_api, o.value(u"fid"_s).toString(),
+                                         o.value(u"file_name"_s).toString(), this);
+    dlg->setAttribute(Qt::WA_DeleteOnClose);
+    dlg->show();
+}
+
 void MainWindow::openImageViewer(const QJsonObject &start)
 {
     QList<ImageEntry> entries;

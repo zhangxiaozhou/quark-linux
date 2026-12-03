@@ -81,6 +81,7 @@ private:
     void playEntry(const QJsonObject &o);
     void playAudioEntry(const QJsonObject &o);   // 音频：原始直链进播放器
     void openImageViewer(const QJsonObject &start);   // 图片查看器（同目录多图切换）
+    void openDocumentViewer(const QJsonObject &o);   // 文档预览（服务端转页图）
     void setGridMode(bool grid);         // 列表/网格切换
     void downloadFolder(const QJsonObject &dirEntry);   // 递归下载文件夹（带选目录对话框）
     void waitTaskThenRefresh(const QString &taskId, const QString &what);
