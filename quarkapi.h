@@ -67,6 +67,9 @@ public:
     void fetchFileList(const QString &pdirFid,
                        std::function<void(bool ok, const QJsonArray &list, const QString &err)> cb,
                        const QString &sort = QStringLiteral("file_type:asc,file_name:asc"));
+    // 最近文件（跨目录）：POST /behavior/recent/list，返回拍平去重的文件对象数组
+    void fetchRecentFiles(int size,
+                          std::function<void(bool ok, const QJsonArray &list, const QString &err)> cb);
     // 全局搜索（跨目录）：body {q, _page, _size}；结果结构与 file/sort 一致
     void searchFiles(const QString &query, int page, int size,
                      std::function<void(bool ok, const QJsonArray &list,

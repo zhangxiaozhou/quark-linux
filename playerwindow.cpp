@@ -105,6 +105,14 @@ void PlayerWindow::setupUi()
     m_subBtn = new QPushButton(u"字幕 ▾"_s);
     connect(m_subBtn, &QPushButton::clicked, this, &PlayerWindow::showSubtitleMenu);
 
+    m_audioBtn = new QPushButton(u"音轨 ▾"_s);
+    m_audioBtn->hide();   // 文件加载后按实际轨道数显隐
+    connect(m_audioBtn, &QPushButton::clicked, this, &PlayerWindow::showAudioMenu);
+
+    m_chapterBtn = new QPushButton(u"章节 ▾"_s);
+    m_chapterBtn->hide();
+    connect(m_chapterBtn, &QPushButton::clicked, this, &PlayerWindow::showChapterMenu);
+
     m_speedBtn = new QPushButton(u"倍速 ▾"_s);
     connect(m_speedBtn, &QPushButton::clicked, this, &PlayerWindow::showSpeedMenu);
 
@@ -134,7 +142,9 @@ void PlayerWindow::setupUi()
     bl->addWidget(m_pauseBtn);
     bl->addWidget(m_seek, 1);
     bl->addWidget(m_timeLabel);
+    bl->addWidget(m_audioBtn);
     bl->addWidget(m_subBtn);
+    bl->addWidget(m_chapterBtn);
     bl->addWidget(m_speedBtn);
     bl->addWidget(m_resBtn);
     root->addWidget(bar);
@@ -174,6 +184,8 @@ void PlayerWindow::startWithLibmpv(const QString &url, const QString &userAgent)
                 if (ef->reason == MPV_END_FILE_REASON_ERROR)
                     m_timeLabel->setText(u"播放失败："_s + QString::fromUtf8(mpv_error_string(ef->error))
                                           + u"（详情见终端日志）"_s);
+            } else if (ev->event_id == MPV_EVENT_FILE_LOADED) {
+                refreshTrackButtons();   // 音轨/章节按钮按实际文件显隐
             } else if (ev->event_id == MPV_EVENT_PLAYBACK_RESTART) {
                 // 切分辨率后：回到原进度、恢复暂停态
                 if (m_pendingSeek >= 0) {
@@ -369,10 +381,10 @@ void PlayerWindow::switchStream(int index)
 // ---------------------------------------------------------------- 字幕
 
 #ifdef HAVE_MPV
-QList<PlayerWindow::SubTrack> PlayerWindow::subTracks() const
+QList<PlayerWindow::SubTrack> PlayerWindow::tracksOfType(const char *type) const
 {
     QList<SubTrack> out;
-    if (!m_mpv) return out;
+    if (!m_mpv || !type) return out;
     mpv_node node;
     if (mpv_get_property(m_mpv, "track-list", MPV_FORMAT_NODE, &node) < 0) return out;
     if (node.format == MPV_FORMAT_NODE_ARRAY) {
@@ -382,12 +394,12 @@ QList<PlayerWindow::SubTrack> PlayerWindow::subTracks() const
             if (t.format != MPV_FORMAT_NODE_MAP) continue;
             const mpv_node_list *m = t.u.list;
             SubTrack info;
-            bool isSub = false;
+            bool match = false;
             for (int k = 0; k < m->num; ++k) {
                 const QByteArray key = m->keys[k];
                 const mpv_node &v = m->values[k];
                 if (key == "type" && v.format == MPV_FORMAT_STRING)
-                    isSub = strcmp(v.u.string, "sub") == 0;
+                    match = strcmp(v.u.string, type) == 0;
                 else if (key == "id" && v.format == MPV_FORMAT_INT64)
                     info.id = int(v.u.int64);
                 else if (key == "title" && v.format == MPV_FORMAT_STRING)
@@ -397,13 +409,62 @@ QList<PlayerWindow::SubTrack> PlayerWindow::subTracks() const
                 else if (key == "selected" && v.format == MPV_FORMAT_FLAG)
                     info.selected = v.u.flag != 0;
             }
-            if (isSub) out.append(info);
+            if (match) out.append(info);
         }
     }
     mpv_free_node_contents(&node);
     return out;
 }
+
+QList<PlayerWindow::SubTrack> PlayerWindow::subTracks() const { return tracksOfType("sub"); }
+QList<PlayerWindow::SubTrack> PlayerWindow::audioTracks() const { return tracksOfType("audio"); }
+
+QList<PlayerWindow::Chapter> PlayerWindow::chapters() const
+{
+    QList<Chapter> out;
+    if (!m_mpv) return out;
+    mpv_node node;
+    if (mpv_get_property(m_mpv, "chapter-list", MPV_FORMAT_NODE, &node) < 0) return out;
+    if (node.format == MPV_FORMAT_NODE_ARRAY) {
+        const mpv_node_list *list = node.u.list;
+        for (int i = 0; i < list->num; ++i) {
+            const mpv_node &t = list->values[i];
+            if (t.format != MPV_FORMAT_NODE_MAP) continue;
+            const mpv_node_list *m = t.u.list;
+            Chapter c;
+            for (int k = 0; k < m->num; ++k) {
+                const QByteArray key = m->keys[k];
+                const mpv_node &v = m->values[k];
+                if (key == "title" && v.format == MPV_FORMAT_STRING)
+                    c.title = QString::fromUtf8(v.u.string);
+                else if (key == "time" && v.format == MPV_FORMAT_DOUBLE)
+                    c.time = v.u.double_;
+            }
+            out.append(c);
+        }
+    }
+    mpv_free_node_contents(&node);
+    return out;
+}
+
+int PlayerWindow::currentChapter() const
+{
+    if (!m_mpv) return -1;
+    int64_t v = -1;
+    if (mpv_get_property(m_mpv, "chapter", MPV_FORMAT_INT64, &v) < 0) return -1;
+    return int(v);
+}
 #endif
+
+// 音轨/章节按钮显隐：file-loaded 后按实际轨道数刷新
+void PlayerWindow::refreshTrackButtons()
+{
+#ifdef HAVE_MPV
+    if (!m_mpv) return;
+    m_audioBtn->setVisible(audioTracks().size() > 1);
+    m_chapterBtn->setVisible(!chapters().isEmpty());
+#endif
+}
 
 // 倍速菜单：mpv 的 speed 属性跨 loadfile 保持，无需切流重设
 void PlayerWindow::showSpeedMenu()
@@ -424,6 +485,63 @@ void PlayerWindow::showSpeedMenu()
         });
     }
     menu.exec(m_speedBtn->mapToGlobal(QPoint(0, m_speedBtn->height())));
+#endif
+}
+
+// 音轨切换：mpv aid（内封音轨通常只在本地/多音轨文件里有）
+void PlayerWindow::showAudioMenu()
+{
+#ifdef HAVE_MPV
+    if (!m_mpv) return;
+    const auto tracks = audioTracks();
+    QMenu menu(this);
+    if (tracks.isEmpty()) {
+        auto *a = menu.addAction(u"无可用音轨"_s);
+        a->setEnabled(false);
+    }
+    for (const auto &t : tracks) {
+        QString label = t.title.isEmpty() ? u"音轨 %1"_s.arg(t.id) : t.title;
+        if (!t.lang.isEmpty()) label += u" (%1)"_s.arg(t.lang);
+        QAction *a = menu.addAction(label);
+        a->setCheckable(true);
+        a->setChecked(t.selected);
+        connect(a, &QAction::triggered, this, [this, id = t.id]() {
+            if (!m_mpv) return;
+            int64_t v = id;
+            mpv_set_property(m_mpv, "aid", MPV_FORMAT_INT64, &v);
+        });
+    }
+    menu.exec(m_audioBtn->mapToGlobal(QPoint(0, m_audioBtn->height())));
+#endif
+}
+
+// 章节跳转：mpv chapter 属性是索引，chapter-list 提供标题/起始时间
+void PlayerWindow::showChapterMenu()
+{
+#ifdef HAVE_MPV
+    if (!m_mpv) return;
+    const auto chs = chapters();
+    QMenu menu(this);
+    const int cur = currentChapter();
+    for (int i = 0; i < chs.size(); ++i) {
+        const QString label = u"%1  %2"_s.arg(fmtTime(chs[i].time),
+                                               chs[i].title.isEmpty()
+                                                   ? u"章节 %1"_s.arg(i + 1)
+                                                   : chs[i].title);
+        QAction *a = menu.addAction(label);
+        a->setCheckable(true);
+        a->setChecked(i == cur);
+        connect(a, &QAction::triggered, this, [this, i]() {
+            if (!m_mpv) return;
+            int64_t v = i;
+            mpv_set_property(m_mpv, "chapter", MPV_FORMAT_INT64, &v);
+        });
+    }
+    if (chs.isEmpty()) {
+        auto *a = menu.addAction(u"无章节信息"_s);
+        a->setEnabled(false);
+    }
+    menu.exec(m_chapterBtn->mapToGlobal(QPoint(0, m_chapterBtn->height())));
 #endif
 }
 

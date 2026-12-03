@@ -54,7 +54,10 @@ private:
     // ---- 分辨率 / 字幕 ----
     void showResolutionMenu();
     void showSubtitleMenu();
+    void showAudioMenu();                     // 内封音轨切换
+    void showChapterMenu();                   // 章节跳转
     void showSpeedMenu();                     // 倍速 0.5x~2x
+    void refreshTrackButtons();               // 按轨道/章节数显隐按钮（file-loaded 后）
     void switchStream(int index);
     void loadCloudSubtitle(int index);        // 下载（或复用缓存）+ sub-add
     void loadLocalSubtitle();
@@ -84,6 +87,8 @@ private:
     QLabel *m_timeLabel = nullptr;
     QPushButton *m_pauseBtn = nullptr;
     QPushButton *m_subBtn = nullptr;
+    QPushButton *m_audioBtn = nullptr;
+    QPushButton *m_chapterBtn = nullptr;
     QPushButton *m_speedBtn = nullptr;
     QPushButton *m_resBtn = nullptr;
     double m_speed = 1.0;
@@ -95,7 +100,12 @@ private:
 
 #ifdef HAVE_MPV
     struct SubTrack { int id = 0; QString title; QString lang; bool selected = false; };
-    QList<SubTrack> subTracks() const;   // 读 mpv track-list 中的字幕轨
+    QList<SubTrack> tracksOfType(const char *type) const;   // 读 mpv track-list 指定类型
+    QList<SubTrack> subTracks() const;     // 字幕轨
+    QList<SubTrack> audioTracks() const;   // 音轨
+    struct Chapter { double time = 0; QString title; };
+    QList<Chapter> chapters() const;       // mpv chapter-list
+    int currentChapter() const;            // mpv chapter（-1=无）
     mpv_handle *m_mpv = nullptr;
 #endif
     qint64 m_mpvPid = 0;        // 外部 mpv 进程 pid（无 libmpv 时）

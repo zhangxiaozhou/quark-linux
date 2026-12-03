@@ -19,6 +19,7 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QHBoxLayout>
+#include <QHash>
 #include <QMimeData>
 #include <QHeaderView>
 #include <QInputDialog>
@@ -41,8 +42,10 @@
 #include <QStandardPaths>
 #include <QStatusBar>
 #include <QStyle>
+#include <QTimer>
 #include <QTreeView>
 #include <functional>
+#include <memory>
 #include <QTreeWidget>
 #include <QVBoxLayout>
 
@@ -82,6 +85,7 @@ MainWindow::MainWindow(QuarkApi *api, QWidget *parent)
         refreshRecycle();
     }
     if (qEnvironmentVariableIsSet("QUARK_GRID")) setGridMode(true);
+    if (qEnvironmentVariableIsSet("QUARK_OPEN_RECENT")) showRecent();
     if (qEnvironmentVariableIsSet("QUARK_OPEN_SHARES")) {
         m_stack->setCurrentIndex(3);
         refreshShares();
@@ -179,24 +183,30 @@ QWidget *MainWindow::setupSidebar()
     lay->addWidget(logo);
     lay->addSpacing(10);
 
-    // 导航：文件 / 传输 / 回收站（互斥，切页面栈）
+    // 导航：文件 / 最近 / 传输 / 回收站（互斥；最近复用文件页）
     m_navFiles = new QPushButton(u"文件"_s);
+    m_navRecent = new QPushButton(u"最近"_s);
     m_navTransfers = new QPushButton(u"传输"_s);
     auto *navRecycle = new QPushButton(u"回收站"_s);
     auto *navShares = new QPushButton(u"我的分享"_s);
     auto *group = new QButtonGroup(this);
     group->setExclusive(true);
     group->addButton(m_navFiles, 0);
+    group->addButton(m_navRecent, 4);   // 不是独立页：复用文件页的最近模式
     group->addButton(m_navTransfers, 1);
     group->addButton(navRecycle, 2);
     group->addButton(navShares, 3);
     connect(group, &QButtonGroup::idClicked, this, [this](int id) {
+        if (id == 4) { showRecent(); return; }
+        m_recentMode = false;
         m_stack->setCurrentIndex(id);
+        if (id == 0) refresh();          // 从最近/其他页回文件页：恢复目录浏览
         if (id == 2) refreshRecycle();   // 进页即刷新
         if (id == 3) refreshShares();
     });
     m_navFiles->setChecked(true);
     lay->addWidget(m_navFiles);
+    lay->addWidget(m_navRecent);
     lay->addWidget(m_navTransfers);
     lay->addWidget(navRecycle);
     lay->addWidget(navShares);
@@ -827,11 +837,13 @@ void MainWindow::logout()
 
 void MainWindow::refresh()
 {
+    if (m_recentMode) { showRecent(); return; }
     m_searchQuery.clear();   // 任何目录导航都退出搜索态
     if (m_path.isEmpty()) m_path.append({u"0"_s, u"全部文件"_s});
     const QString fid = m_path.last().fid;
     m_statusLeft->setText(u"正在加载…"_s);
     m_api->fetchFileList(fid, [this](bool ok, const QJsonArray &list, const QString &err) {
+        if (m_recentMode) return;   // 等待期间切到了"最近"：别用目录结果覆盖
         if (!ok) {
             m_statusLeft->setText(u"加载失败"_s);
             QMessageBox::warning(this, u"加载失败"_s, err);
@@ -864,6 +876,8 @@ void MainWindow::refresh()
 
 void MainWindow::navigateTo(const QString &fid, const QString &name)
 {
+    m_recentMode = false;   // 进入目录即退出最近视图
+    if (m_navFiles) m_navFiles->setChecked(true);
     // 回退到已有层级则截断，否则追加
     int found = -1;
     for (int i = 0; i < m_path.size(); ++i)
@@ -876,6 +890,12 @@ void MainWindow::navigateTo(const QString &fid, const QString &name)
 void MainWindow::goBack()
 {
     if (!m_searchQuery.isEmpty()) { exitSearch(); return; }
+    if (m_recentMode) {
+        m_recentMode = false;
+        if (m_navFiles) m_navFiles->setChecked(true);
+        refresh();
+        return;   // 返回=退出最近视图
+    }
     if (m_path.size() > 1) {
         m_path.removeLast();
         refresh();
@@ -909,8 +929,35 @@ void MainWindow::exitSearch()
     refresh();
 }
 
+// 最近文件：复用文件页（列表/网格、右键、双击打开全部可用）。
+// 数据来自官方 /behavior/recent/list（跨目录，按最近播放/查看等分组）。
+void MainWindow::showRecent()
+{
+    m_recentMode = true;
+    if (m_navRecent) m_navRecent->setChecked(true);   // 无头钩子/代码调用时同步侧边栏
+    m_searchQuery.clear();
+    m_search->clear();
+    m_stack->setCurrentIndex(0);
+    m_statusLeft->setText(u"正在加载最近文件…"_s);
+    m_crumbLabel->setText(u"<span style='font-weight:600'>最近文件</span>"_s);
+    m_api->fetchRecentFiles(60, [this](bool ok, const QJsonArray &list, const QString &err) {
+        if (!m_recentMode) return;   // 等待期间已切走
+        if (!ok) {
+            m_statusLeft->setText(u"最近文件加载失败"_s);
+            QMessageBox::warning(this, u"加载失败"_s, err);
+            return;
+        }
+        m_model->setFiles(list);
+        m_statusLeft->setText(u"最近 %1 项"_s.arg(list.size()));
+    });
+}
+
 void MainWindow::updateBreadcrumb()
 {
+    if (m_recentMode) {
+        m_crumbLabel->setText(u"<span style='font-weight:600'>最近文件</span>"_s);
+        return;
+    }
     // 富文本面包屑：历史层级为链接，当前层级加粗
     QString html;
     for (int i = 0; i < m_path.size(); ++i) {
@@ -1302,8 +1349,9 @@ void MainWindow::uploadFiles()
     const QStringList files = QFileDialog::getOpenFileNames(this, u"选择要上传的文件"_s,
                                                             QDir::homePath());
     if (files.isEmpty()) return;
-    for (const QString &f : files)
-        m_transfers->enqueueUpload(f, m_path.last().fid);
+    QList<QPair<QString, bool>> paths;
+    for (const QString &f : files) paths.append({f, false});
+    uploadPaths(paths);   // 走统一的冲突检查
 }
 
 // 文件夹上传：递归建远端目录（mkdir 响应带 fid），再逐文件入队
@@ -1315,11 +1363,82 @@ void MainWindow::uploadFolder()
     uploadPaths({{dir, true}});
 }
 
-// 拖拽/文件夹上传共用入口。同步链：逐个 mkdir（可能几百 ms），
-// 量大时用进度对话框挡住重复触发
+// 拖拽/选择上传入口：先查目标目录重名，按用户选择 覆盖/保留两者/跳过
+// （只检查顶层名称；子目录内的重名交给服务端自动重命名）
 void MainWindow::uploadPaths(const QList<QPair<QString, bool>> &paths)
 {
+    if (paths.isEmpty()) return;
     const QString baseFid = m_path.last().fid;
+    m_api->fetchFileList(baseFid, [this, paths, baseFid](bool ok, const QJsonArray &list,
+                                                         const QString &) {
+        if (!ok) { startUpload(paths, baseFid); return; }   // 列表不可得：按服务端自动重命名
+        QHash<QString, QString> existing;   // 目标目录里 文件名 → fid
+        for (const auto &v : list) {
+            const QJsonObject o = v.toObject();
+            existing.insert(o.value(u"file_name"_s).toString(), o.value(u"fid"_s).toString());
+        }
+        QStringList conflicts;
+        for (const auto &p : paths) {
+            const QString n = QFileInfo(p.first).fileName();
+            if (existing.contains(n) && !conflicts.contains(n)) conflicts << n;
+        }
+        if (conflicts.isEmpty()) { startUpload(paths, baseFid); return; }
+
+        QMessageBox box(this);
+        box.setWindowTitle(u"重名文件"_s);
+        box.setIcon(QMessageBox::Question);
+        QString preview = QStringList(conflicts.mid(0, 8)).join(u"\n"_s);
+        if (conflicts.size() > 8) preview += u"\n…"_s;
+        box.setText(u"目标目录已有 %1 个同名项目：\n\n%2\n\n如何处理？"_s
+                        .arg(conflicts.size()).arg(preview));
+        box.setInformativeText(u"覆盖 = 先删除云盘同名项目再上传；"
+                               u"保留两者 = 服务端自动重命名；跳过 = 不上传这些项目。"_s);
+        auto *overBtn = box.addButton(u"覆盖"_s, QMessageBox::DestructiveRole);
+        auto *keepBtn = box.addButton(u"保留两者"_s, QMessageBox::AcceptRole);
+        auto *skipBtn = box.addButton(u"跳过"_s, QMessageBox::RejectRole);
+        auto *cancelBtn = box.addButton(QMessageBox::Cancel);
+        Q_UNUSED(overBtn);
+        box.exec();
+        if (box.clickedButton() == cancelBtn || !box.clickedButton()) return;
+        if (box.clickedButton() == keepBtn) { startUpload(paths, baseFid); return; }
+        if (box.clickedButton() == skipBtn) {
+            QList<QPair<QString, bool>> kept;
+            for (const auto &p : paths)
+                if (!conflicts.contains(QFileInfo(p.first).fileName())) kept << p;
+            if (kept.isEmpty()) statusBar()->showMessage(u"重名项目已全部跳过"_s, 3000);
+            else startUpload(kept, baseFid);
+            return;
+        }
+        // 覆盖：先删同名条目（异步任务），落地后再上传
+        QStringList delFids;
+        for (const QString &n : conflicts) delFids << existing.value(n);
+        m_api->deleteFiles(delFids, [this, paths, baseFid](const ApiResult &dr) {
+            if (!dr.ok) {
+                QMessageBox::warning(this, u"覆盖"_s, u"删除同名文件失败："_s + dr.error);
+                return;
+            }
+            const QString tid = dr.data.value(u"task_id"_s).toString();
+            if (tid.isEmpty()) { startUpload(paths, baseFid); return; }
+            auto poll = std::make_shared<std::function<void(int)>>();
+            *poll = [this, tid, paths, baseFid, poll](int n) {
+                if (n > 40) { startUpload(paths, baseFid); return; }   // 兜底：超时直接传
+                m_api->fetchTask(tid, [this, paths, baseFid, poll, n](const ApiResult &r) {
+                    if (r.data.value(u"status"_s).toInt() == 2) {
+                        startUpload(paths, baseFid);
+                    } else {
+                        QTimer::singleShot(500, this, [poll, n]() { (*poll)(n + 1); });
+                    }
+                });
+            };
+            (*poll)(0);
+        });
+    });
+}
+
+// 拖拽/文件夹上传共用入口。同步链：逐个 mkdir（可能几百 ms），
+// 量大时用进度对话框挡住重复触发
+void MainWindow::startUpload(const QList<QPair<QString, bool>> &paths, const QString &baseFid)
+{
     struct Ctx { QList<QPair<QString, bool>> remaining;   // 待处理本地路径（dir 标记）
                  QString parentFid;                        // 当前远端父目录
                  QString rel;                              // 当前相对路径（显示用）
@@ -1331,9 +1450,11 @@ void MainWindow::uploadPaths(const QList<QPair<QString, bool>> &paths)
     dlg->setWindowModality(Qt::WindowModal);
     dlg->setMinimumDuration(300);
 
-    // step(): 处理 ctx->remaining 队首；目录→mkdir 后展开子项，文件→收集
-    std::function<void()> step;
-    step = [this, ctx, dlg, &step]() {
+    // step(): 处理 ctx->remaining 队首；目录→mkdir 后展开子项，文件→收集。
+    // shared_ptr 自持有：mkdir 是异步的，回调触发时栈帧早已返回，
+    // 旧的 `&step` 引用捕获实际是 use-after-scope（会随机崩/跳过文件）。
+    auto step = std::make_shared<std::function<void()>>();
+    *step = [this, ctx, dlg, step]() {
         if (ctx->remaining.isEmpty()) {
             dlg->reset(); dlg->deleteLater();
             for (const auto &f : ctx->files)
@@ -1345,13 +1466,13 @@ void MainWindow::uploadPaths(const QList<QPair<QString, bool>> &paths)
         const auto [path, isDir] = ctx->remaining.takeFirst();
         if (!isDir) {
             ctx->files.append({path, ctx->parentFid});
-            step();
+            (*step)();
             return;
         }
         const QString name = QFileInfo(path).fileName();
         ctx->rel = name;
         dlg->setLabelText(u"创建目录 %1…"_s.arg(name));
-        m_api->createFolder(ctx->parentFid, name, [this, ctx, dlg, &step, path, name]
+        m_api->createFolder(ctx->parentFid, name, [this, ctx, dlg, step, path, name]
                             (const ApiResult &r) {
             QString fid = r.data.value(u"fid"_s).toString();
             if (!r.ok) {
@@ -1362,7 +1483,7 @@ void MainWindow::uploadPaths(const QList<QPair<QString, bool>> &paths)
             }
             if (fid.isEmpty()) {   // 兜底：响应未带 fid（理论不发生），跳过该子树
                 QMessageBox::warning(this, u"上传"_s, u"创建目录 %1 未返回 fid，已跳过"_s.arg(name));
-                step();
+                (*step)();
                 return;
             }
             ctx->parentFid = fid;
@@ -1370,10 +1491,10 @@ void MainWindow::uploadPaths(const QList<QPair<QString, bool>> &paths)
             for (const QFileInfo &e : d.entryInfoList(QDir::AllEntries | QDir::NoDotAndDotDot,
                                                       QDir::DirsFirst))
                 ctx->remaining.prepend({e.absoluteFilePath(), e.isDir()});
-            step();
+            (*step)();
         });
     };
-    step();
+    (*step)();
 }
 
 void MainWindow::dragEnterEvent(QDragEnterEvent *e)

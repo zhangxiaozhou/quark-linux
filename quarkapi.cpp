@@ -403,6 +403,32 @@ void QuarkApi::fetchFileList(const QString &pdirFid,
     (*next)();
 }
 
+// 最近文件：官方 /behavior/recent/list 返回分组（播放/查看/转存…），
+// 每组 files[] 是完整文件对象（含 fid/thumbnail/pdir_fid），拍平去重后复用文件列表 UI
+void QuarkApi::fetchRecentFiles(int size,
+                                std::function<void(bool, const QJsonArray &, const QString &)> cb)
+{
+    QJsonObject body{{u"item_size"_s, size},
+                     {u"fetch_content_tag"_s, 1},
+                     {u"fetch_pdir_name"_s, 1}};
+    send(DriveHost, u"/1/clouddrive/behavior/recent/list"_s, {}, body,
+         [cb](const ApiResult &r) {
+             if (!r.ok) { cb(false, {}, r.error); return; }
+             QJsonArray out;
+             QStringList seen;
+             for (const auto &gv : r.data.value(u"list"_s).toArray()) {
+                 for (const auto &fv : gv.toObject().value(u"files"_s).toArray()) {
+                     const QJsonObject o = fv.toObject();
+                     const QString fid = o.value(u"fid"_s).toString();
+                     if (fid.isEmpty() || seen.contains(fid)) continue;
+                     seen << fid;
+                     out.append(o);
+                 }
+             }
+             cb(true, out, QString());
+         });
+}
+
 void QuarkApi::fetchDownloadUrl(const QString &fid,
                                 std::function<void(bool, const QString &, const QString &)> cb)
 {

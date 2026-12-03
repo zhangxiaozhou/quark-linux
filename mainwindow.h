@@ -52,6 +52,8 @@ private slots:
     void uploadFiles();
     void uploadFolder();                 // 递归上传整个文件夹（保持目录结构）
     void uploadPaths(const QList<QPair<QString, bool>> &paths);   // 拖拽入口：本地路径+是否目录
+    void startUpload(const QList<QPair<QString, bool>> &paths, const QString &baseFid);  // 重名处理后的实际入队
+    void showRecent();                   // 最近文件视图（跨目录，/behavior/recent/list）
     void chooseDownloadDir();
     void showAbout();
     void switchAccount();   // 切换账号:结束当前会话,回到扫码登录
@@ -122,4 +124,6 @@ private:
     QString m_accountName;               // 昵称（account/info），空则显示"账号"
     QString m_sort = QStringLiteral("file_type:asc,file_name:asc");   // 服务端排序参数
     QString m_searchQuery;               // 非空 = 正在展示全局搜索结果
+    bool m_recentMode = false;           // 正在展示"最近文件"（非目录浏览）
+    QPushButton *m_navRecent = nullptr;
 };
