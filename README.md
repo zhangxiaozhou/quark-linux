@@ -15,6 +15,13 @@
 - 回收站（浏览 / 按选中恢复 / 彻底删除 / 清空）
 - 传输列表实时进度
 
+## 下载
+
+- **GitHub Releases（推荐）**：<https://github.com/zhangxiaozhou/quark-linux/releases/latest>
+- **夸克网盘（国内）**：<https://pan.quark.cn/s/af285cac4c25>
+
+发布物为自包含 AppImage（`quark-linux-<版本>-x86_64.AppImage`），无需安装：`chmod +x` 后直接运行。
+
 ## 构建
 
 ```bash
