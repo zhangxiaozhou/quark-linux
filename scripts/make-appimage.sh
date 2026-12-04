@@ -31,8 +31,6 @@ cat > "$APPDIR/AppRun" <<'EOF'
 HERE="$(dirname "$(readlink -f "$0")")"
 export LD_LIBRARY_PATH="$HERE/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 export QT_PLUGIN_PATH="$HERE/usr/plugins"
-# Chromium 沙箱在 AppImage/FUSE 环境常不可用，禁用之
-export QTWEBENGINE_DISABLE_SANDBOX=1
 
 # 桌面集成（幂等）：Qt 生态已普遍不写 _NET_WM_ICON（Chrome/QtCreator 同样不写），
 # GNOME/KDE 的 dock 图标全靠「WM_CLASS ↔ .desktop 匹配 + 图标主题」。
@@ -67,14 +65,8 @@ for d in wayland-decoration-client wayland-graphics-integration-client wayland-s
     cp "$QTDIR/plugins/$d"/lib*.so "$PLUG/$d/"
 done
 
-echo "==> WebEngine 资源 / 进程 / qt.conf"
-mkdir -p "$APPDIR/usr/libexec" "$APPDIR/usr/resources" "$APPDIR/usr/translations"
-cp "$QTDIR/libexec/QtWebEngineProcess" "$APPDIR/usr/libexec/"
-# resources 整目录递归拷贝：*.pak + icudtl.dat + v8_context_snapshot.bin（漏 .bin 会 FATAL: Error loading V8 startup snapshot）
-cp -r "$QTDIR/resources/." "$APPDIR/usr/resources/"
-cp -r "$QTDIR/translations/qtwebengine_locales" "$APPDIR/usr/translations/" 2>/dev/null || true
-# qt.conf（可执行文件旁）：Prefix=.. → usr/，使 resources/translations/libexec 都在 AppDir 内解析
-printf '[Paths]\nPrefix=..\n' > "$APPDIR/usr/bin/qt.conf"
+# 0.9.0 起登录改纯 native（qrcodegen 自绘），不再依赖 QtWebEngine，
+# 故不再打包 WebEngine 进程/resources/locales（包体积大幅下降）。
 
 echo "==> ldd 递归收集依赖(排除 glibc/libstdc++ 等基础运行时)"
 # 只打包非基础库:其余(Qt/curl/openssl/mpv/ffmpeg/xcb 等)全进 usr/lib

@@ -1,10 +1,10 @@
 cmake_minimum_required(VERSION 3.19)
-project(quark-linux VERSION 0.8.0 LANGUAGES CXX)
+project(quark-linux VERSION 0.9.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-find_package(Qt6 6.8 REQUIRED COMPONENTS Core Widgets Network WebEngineWidgets)
+find_package(Qt6 6.8 REQUIRED COMPONENTS Core Widgets Network)
 set(CMAKE_AUTORCC ON)   # icons/icons.qrc（qt_standard_project_setup 不含 AUTORCC）
 find_package(CURL REQUIRED)
 
@@ -21,7 +21,6 @@ qt_add_executable(quark-linux
     curlhttp.h curlhttp.cpp
     quarkapi.h quarkapi.cpp
     qrlogindialog.h qrlogindialog.cpp
-    weblogindialog.h weblogindialog.cpp
     filelistmodel.h filelistmodel.cpp
     transfermanager.h transfermanager.cpp
     playerwindow.h playerwindow.cpp
@@ -40,7 +39,6 @@ target_link_libraries(quark-linux PRIVATE
     Qt::Core
     Qt::Widgets
     Qt::Network
-    Qt::WebEngineWidgets
     CURL::libcurl
 )
 

@@ -261,25 +261,33 @@ void QuarkApi::requestQrToken(std::function<void(bool, const QString &)> cb)
 void QuarkApi::exchangeServiceTicket(const QString &ticket,
                                      std::function<void(bool, const QString &)> cb)
 {
-    QUrlQuery q;
-    q.addQueryItem(u"st"_s, ticket);
-    m_http.get(buildUrl(PanHost, u"/account/usercode"_s, q), browserHeaders(false),
-               [this, cb](const HttpResult &r) {
-                   harvestCookies(r.rawHeaders);
-                   appendLoginLog(u"st 兑换响应"_s, r.body, r.rawHeaders);
-                   QJsonParseError err{};
-                   const QJsonDocument doc = QJsonDocument::fromJson(r.body, &err);
-                   if (err.error != QJsonParseError::NoError || !doc.isObject()) {
-                       cb(false, u"兑换响应解析失败"_s);
-                       return;
-                   }
-                   const QJsonObject o = doc.object();
-                   if (o.value(u"success"_s).toBool()) {
-                       saveSession();
-                       cb(true, QString());
-                   } else {
-                       cb(false, o.value(u"msg"_s).toString());
-                   }
+    // 2026-12-04 抓官方 JS 实测：兑换 st 的正确端点是 /account/info?st=&lw=scan
+    // （旧代码误用 /account/usercode?st=，那是"取 code"接口，故报 GET_SERVICE_CODE_ERROR）。
+    // 该步只依赖 ctoken cookie（先 GET pan 首页暖身收割）+ 浏览器 UA/Referer，无需反爬 JS cookie。
+    m_http.get(buildUrl(PanHost, u"/"_s, {}), browserHeaders(false),
+               [this, ticket, cb](const HttpResult &warm) {
+                   harvestCookies(warm.rawHeaders);   // 拿 ctoken
+                   QUrlQuery q;
+                   q.addQueryItem(u"st"_s, ticket);
+                   q.addQueryItem(u"lw"_s, u"scan"_s);
+                   m_http.get(buildUrl(PanHost, u"/account/info"_s, q), browserHeaders(false),
+                              [this, cb](const HttpResult &r) {
+                                  harvestCookies(r.rawHeaders);
+                                  appendLoginLog(u"st 兑换响应"_s, r.body, r.rawHeaders);
+                                  QJsonParseError err{};
+                                  const QJsonDocument doc = QJsonDocument::fromJson(r.body, &err);
+                                  if (err.error != QJsonParseError::NoError || !doc.isObject()) {
+                                      cb(false, u"兑换响应解析失败"_s);
+                                      return;
+                                  }
+                                  const QJsonObject o = doc.object();
+                                  if (o.value(u"success"_s).toBool()) {
+                                      saveSession();
+                                      cb(true, QString());
+                                  } else {
+                                      cb(false, o.value(u"msg"_s).toString());
+                                  }
+                              });
                });
 }
 

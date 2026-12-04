@@ -4,7 +4,7 @@
 
 ## 功能
 
-- 扫码登录（混合式：真 Chromium 跑官方登录 JS，界面全自绘）
+- 扫码登录（纯 native HTTP + 自绘二维码，无浏览器/WebEngine 依赖）
 - 文件浏览 / 新建文件夹 / 重命名 / 删除 / 移动 / 复制 / 全局搜索 / 排序 / 最近文件
 - 列表 / 网格视图切换（缩略图：图片 + 视频）
 - 上传（秒传 + 分片，拖拽文件/文件夹，重名冲突 覆盖/保留两者/跳过）/ 下载（多任务队列，文件夹递归下载）
@@ -25,7 +25,8 @@
 ## 构建
 
 ```bash
-# 依赖：Qt 6.8+（Core/Widgets/Network/WebEngineWidgets）、libcurl、libmpv+pkg-config
+# 依赖：Qt 6.8+（Core/Widgets/Network）、libcurl、libmpv+pkg-config
+# 0.9.0 起登录为纯 native，不再需要 QtWebEngine（AppImage 约 124MB）
 cmake -B build-cli -DCMAKE_PREFIX_PATH=~/Qt/6.12.0/gcc_64
 cmake --build build-cli -j$(nproc)
 ```

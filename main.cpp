@@ -11,7 +11,7 @@ using namespace Qt::StringLiterals;
 #include "documentviewerdialog.h"
 #include "quarkapi.h"
 #include "curlhttp.h"
-#include "weblogindialog.h"
+#include "qrlogindialog.h"
 #include "transfermanager.h"
 #include <QCoreApplication>
 #include <QCryptographicHash>
@@ -614,6 +614,56 @@ static int runRecycleClean(int argc, char **argv)
     return 0;
 }
 
+// 永久分享探针（--share-file-probe <fid> [标题]）：创建永久公开分享并输出链接，不取消。
+// 用于把 AppImage 等发布物挂到 README 的下载链接。
+static int runShareFileProbe(int argc, char **argv)
+{
+    if (argc < 3) { qWarning() << "usage: --share-file-probe <fid> [title]"; return 2; }
+    QCoreApplication app(argc, argv);
+    QCoreApplication::setApplicationName(u"quark-linux"_s);
+    QCoreApplication::setOrganizationName(u"quark-linux"_s);
+    QuarkApi api;
+    if (!api.loadSession()) { qWarning() << "SHAREFILE no session"; return 1; }
+    const QString fid = QString::fromLocal8Bit(argv[2]);
+    const QString title = argc > 3 ? QString::fromLocal8Bit(argv[3])
+                                   : u"quark-linux AppImage"_s;
+    auto wait = [](int ms) { QEventLoop l; QTimer::singleShot(ms, &l, &QEventLoop::quit); l.exec(); };
+    ApiResult cr;
+    {
+        QEventLoop l;
+        api.createShare({fid}, title, 1, QString(), [&](const ApiResult &r) { cr = r; l.quit(); });
+        l.exec();
+    }
+    qWarning() << "SHAREFILE create ok=" << cr.ok << "err=" << cr.error
+               << "tid=" << cr.data.value(u"task_id"_s).toString();
+    if (!cr.ok) return 1;
+    const QString tid = cr.data.value(u"task_id"_s).toString();
+    for (int i = 0; i < 40 && !tid.isEmpty(); ++i) {
+        QEventLoop l; int st = -1;
+        api.fetchTask(tid, [&](const ApiResult &r) { st = r.data.value(u"status"_s).toInt(); l.quit(); });
+        l.exec();
+        if (st == 2) break;
+        wait(500);
+    }
+    wait(1500);
+    QEventLoop l; ApiResult mp;
+    api.myShares(1, 30, [&](const ApiResult &r) { mp = r; l.quit(); });
+    l.exec();
+    QString url, code, sid;
+    for (const auto &v : mp.data.value(u"list"_s).toArray()) {
+        const auto o = v.toObject();
+        if (o.value(u"title"_s).toString() == title) {
+            url = o.value(u"share_url"_s).toString();
+            code = o.value(u"passcode"_s).toString();
+            sid = o.value(u"share_id"_s).toString();
+            break;
+        }
+    }
+    qWarning() << "SHAREFILE title=" << title << "share_id=" << sid
+               << "url=" << url << "passcode=" << code;
+    return url.isEmpty() ? 1 : 0;
+}
+
 // 通用上传探针（--upload-probe <本地文件>）：传到根目录，等完成，输出远端 fid。
 // 供文档预览等需要真实文件的接口实测使用。
 static int runUploadProbe(int argc, char **argv)
@@ -630,7 +680,7 @@ static int runUploadProbe(int argc, char **argv)
     if (!fi.isFile()) { qWarning() << "UPLOAD not a file:" << srcPath; return 1; }
     QEventLoop ul;
     QObject::connect(mw.transfers(), &TransferManager::allTransfersFinished, &ul, &QEventLoop::quit);
-    QTimer::singleShot(120000, &ul, &QEventLoop::quit);
+    QTimer::singleShot(1800000, &ul, &QEventLoop::quit);   // 大文件（如 AppImage）可传半小时
     mw.transfers()->enqueueUpload(srcPath, u"0"_s);
     ul.exec();
     const TransferItem *t = mw.transfers()->items().isEmpty() ? nullptr
@@ -677,6 +727,8 @@ int main(int argc, char *argv[])
         return runSelfTest(argc, argv);
     if (argc > 1 && QByteArray(argv[1]) == "--upload-probe")
         return runUploadProbe(argc, argv);
+    if (argc > 1 && QByteArray(argv[1]) == "--share-file-probe")
+        return runShareFileProbe(argc, argv);
     if (argc > 1 && QByteArray(argv[1]) == "--doc-probe")
         return runDocProbe(argc, argv);
     if (argc > 1 && QByteArray(argv[1]) == "--recycle-probe")
@@ -719,10 +771,11 @@ int main(int argc, char *argv[])
     // 登录态失效时以 1000 退出码结束，外层循环重新走登录流程
     for (;;) {
         QuarkApi api;
-        if (!api.loadSession()) {
-            // 混合式扫码登录：隐藏的 QWebEngineView（真 Chromium）跑官方登录 JS
-            // （取 token/轮询/兑换/风控），二维码提取出来画进 Qt 界面，收割 Cookie
-            WebLoginDialog login(&api);
+        // QUARK_FORCE_LOGIN：诊断用，跳过已有登录态直接走扫码
+        if (!api.loadSession() || qEnvironmentVariableIsSet("QUARK_FORCE_LOGIN")) {
+            // 纯 native 扫码登录：HTTP 取 token/轮询/兑换（/account/info?st=&lw=scan），
+            // qrcodegen 自绘二维码，不依赖 QtWebEngine
+            QrLoginDialog login(&api);
             if (login.exec() != QDialog::Accepted)
                 return 0;
         }
