@@ -26,6 +26,15 @@ cp "$BIN" "$APPDIR/usr/bin/"
 cp "$ROOT/icons/quark-linux.png" "$APPDIR/quark-linux.png"
 cp "$ROOT/icons/quark-linux.desktop" "$APPDIR/quark-linux.desktop"
 
+echo "==> 附带第三方许可证文本(Qt LGPL/mpv·ffmpeg GPL/curl/OpenSSL,开源合规)"
+# LGPLv3 §4:随分发物提供许可证文本+显著声明;GPL/Apache/curl 同理
+if [ -d "$ROOT/licenses" ]; then
+    mkdir -p "$APPDIR/usr/share/licenses/quark-linux"
+    cp "$ROOT/licenses/"*.txt "$ROOT/licenses/"*.md "$APPDIR/usr/share/licenses/quark-linux/"
+else
+    echo "⚠️  licenses/ 目录缺失,跳过(合规物不完整)"; exit 1
+fi
+
 cat > "$APPDIR/AppRun" <<'EOF'
 #!/bin/sh
 HERE="$(dirname "$(readlink -f "$0")")"

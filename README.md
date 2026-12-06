@@ -42,6 +42,17 @@ cmake --build build-cli -j$(nproc)
 - `QUARK_SCREENSHOT=截图.png` — 启动 4s 后截主窗口退出
 - `QUARK_PLAY=文件名前缀` — 自动播放匹配视频（配合 `QUARK_PLAY_QUIT` 毫秒限时、`QUARK_MPV_VERBOSE=1` 看 mpv 日志）
 
+## 开源许可
+
+- 本项目自身代码以 **GPL-3.0** 授权（见 [LICENSE](LICENSE)）
+- 基于 **Qt 6**（**LGPL-3.0**）动态链接，未使用任何 GPL-only 的 Qt 模块：
+  - 可 `--appimage-extract` 解包 AppImage 后替换 `usr/lib/` 下的 Qt 库再运行 `AppRun`；
+  - 或用本仓库源码 + `scripts/make-appimage.sh` 以任意 Qt 6.8+ 重新构建
+  （即 LGPLv3 赋予用户的库替换/修改权利）
+- 随包分发的第三方组件（Qt / libmpv / FFmpeg / curl / OpenSSL 等）许可证文本
+  附带于 AppImage 内 `usr/share/licenses/quark-linux/`，版本与源码指引见
+  [licenses/THIRD-PARTY-NOTICES.md](licenses/THIRD-PARTY-NOTICES.md)
+
 ## 打包
 
 ```bash
