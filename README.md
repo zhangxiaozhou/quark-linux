@@ -18,7 +18,7 @@
 ## 下载
 
 - **GitHub Releases（推荐）**：<https://github.com/zhangxiaozhou/quark-linux/releases/latest>
-- **夸克网盘（国内）**：<https://pan.quark.cn/s/fac51d15f8b0>
+- **夸克网盘（国内）**：<https://pan.quark.cn/s/b779687bf16c>
 
 发布物为自包含 AppImage（`quark-linux-<版本>-x86_64.AppImage`），无需安装：`chmod +x` 后直接运行。
 
